@@ -1,4 +1,4 @@
-import type { Movie } from './catalog'
+import type { Movie } from './catalog.js'
 
 export const votes = {
   watch: 'Megnézném',
@@ -20,10 +20,14 @@ export interface MovieResult {
   details: { name: string; vote: Vote }[]
 }
 
-interface RoundResult {
+export interface RankedMovieResult extends MovieResult {
+  rank: number
+}
+
+export interface RoundResult {
   completed: number
-  leaders: MovieResult[]
-  runnerUp?: MovieResult
+  shortlist: RankedMovieResult[]
+  cutoffTied: boolean
   kind: 'empty' | 'tie' | 'partial' | 'winner'
 }
 
@@ -48,13 +52,18 @@ export function getResults(movies: Movie[], ballots: Ballot[]): RoundResult {
       return { name: ballot.name, vote }
     })
     return { movie, counts, details }
-  }).sort(compareResults)
+  }).filter(result => openCount(result) > 0).sort(compareResults)
 
-  const [leader, runnerUp] = ranked
-  if (!leader || openCount(leader) === 0) return { completed, leaders: [], kind: 'empty' }
+  const shortlist: RankedMovieResult[] = []
+  for (const result of ranked.slice(0, 3)) {
+    const previous = shortlist.at(-1)
+    const rank = previous && compareResults(previous, result) === 0 ? previous.rank : shortlist.length + 1
+    shortlist.push({ ...result, rank })
+  }
 
-  const leaders = ranked.filter((result) => compareResults(leader, result) === 0)
-  if (leaders.length > 1) return { completed, leaders, kind: 'tie' }
-  if (openCount(leader) === completed) return { completed, leaders, kind: 'winner' }
-  return { completed, leaders, kind: 'partial', ...(runnerUp && { runnerUp }) }
+  const [leader, second, third, fourth] = ranked
+  const summary = { completed, shortlist, cutoffTied: !!(third && fourth && compareResults(third, fourth) === 0) }
+  if (!leader) return { ...summary, kind: 'empty' }
+  if (second && compareResults(leader, second) === 0) return { ...summary, kind: 'tie' }
+  return { ...summary, kind: openCount(leader) === completed ? 'winner' : 'partial' }
 }

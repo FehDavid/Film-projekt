@@ -1,6 +1,9 @@
 import { HttpException, HttpStatus } from '@nestjs/common'
 import { createHash } from 'node:crypto'
 import type { RoomErrorCode } from '../../shared/rooms.js'
+import { genres } from '../../src/catalog.js'
+import type { Genre, Preference } from '../../src/catalog.js'
+import type { Vote } from '../../src/results.js'
 
 const statusByCode: Record<RoomErrorCode, HttpStatus> = {
   AUTH_REQUIRED: HttpStatus.UNAUTHORIZED,
@@ -10,9 +13,19 @@ const statusByCode: Record<RoomErrorCode, HttpStatus> = {
   ROOM_STARTED: HttpStatus.CONFLICT,
   HOST_ONLY: HttpStatus.FORBIDDEN,
   NOT_ENOUGH_PARTICIPANTS: HttpStatus.CONFLICT,
+  ROUND_NOT_STARTED: HttpStatus.CONFLICT,
+  PREFERENCES_LOCKED: HttpStatus.CONFLICT,
+  PARTICIPANT_REMOVED: HttpStatus.FORBIDDEN,
+  PARTICIPANT_NOT_REMOVABLE: HttpStatus.CONFLICT,
+  VOTING_NOT_OPEN: HttpStatus.CONFLICT,
+  MOVIE_NOT_IN_ROUND: HttpStatus.NOT_FOUND,
+  VOTE_OUT_OF_ORDER: HttpStatus.CONFLICT,
+  VOTE_CONFLICT: HttpStatus.CONFLICT,
   TOKEN_CONFLICT: HttpStatus.CONFLICT,
   SERVICE_UNAVAILABLE: HttpStatus.SERVICE_UNAVAILABLE,
 }
+
+const genreKeys = Object.keys(genres) as Genre[]
 
 export class RoomError extends HttpException {
   constructor(readonly code: RoomErrorCode) {
@@ -47,4 +60,34 @@ export function readNickname(body: unknown): string {
     throw new RoomError('INVALID_INPUT')
   }
   return nickname
+}
+
+export function readPreference(body: unknown): Preference {
+  if (!body || typeof body !== 'object' || !('genres' in body) || !('familiarity' in body)) {
+    throw new RoomError('INVALID_INPUT')
+  }
+  const { genres: selected, familiarity } = body
+  if (!Array.isArray(selected) || selected.length < 1 || selected.length > 3 ||
+      (familiarity !== 'known' && familiarity !== 'hidden' && familiarity !== 'any')) {
+    throw new RoomError('INVALID_INPUT')
+  }
+  const requested = new Set(selected)
+  const normalized = genreKeys.filter(genre => requested.has(genre))
+  if (normalized.length !== selected.length) throw new RoomError('INVALID_INPUT')
+  return { genres: normalized, familiarity }
+}
+
+export function readParticipantId(value: string): string {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new RoomError('INVALID_INPUT')
+  }
+  return value.toLowerCase()
+}
+
+export function readVote(body: unknown): Vote {
+  const vote = body && typeof body === 'object' && 'vote' in body ? body.vote : null
+  if (vote !== 'watch' && vote !== 'maybe' && vote !== 'skip' && vote !== 'seen') {
+    throw new RoomError('INVALID_INPUT')
+  }
+  return vote
 }

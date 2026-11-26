@@ -106,7 +106,7 @@ const hidden: CatalogEntry[] = [
   ['blackfish', 'Blackfish', 2013, 83, ['documentary'], 'Egy fogságban tartott kardszárnyú delfin történetén keresztül idomárok és kutatók beszélnek a tengeri állatbemutatók világáról.'],
 ]
 
-const catalog: Movie[] = (['known', 'hidden'] as const).flatMap((familiarity) => {
+export const catalog: readonly Movie[] = (['known', 'hidden'] as const).flatMap((familiarity) => {
   const entries = familiarity === 'known' ? known : hidden
   return entries.map(([id, title, year, duration, genres, synopsis]) => ({
     id, title, year, duration, genres, familiarity, synopsis,

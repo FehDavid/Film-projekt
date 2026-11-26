@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { catalog } from '../../src/catalog.js'
+import { getResults, type Ballot, type Vote } from '../../src/results.js'
+
+const candidates = catalog.slice(0, 5)
+const movies = candidates.slice(0, 3)
+
+function ballot(name: string, ...choices: Vote[]): Ballot {
+  return { name, votes: Object.fromEntries(choices.map((vote, index) => [candidates[index].id, vote])) }
+}
+
+test('ranks shared interest ahead of stronger support from fewer viewers', () => {
+  const result = getResults(movies, [
+    ballot('Anna', 'watch', 'watch', 'seen'),
+    ballot('Béla', 'maybe', 'watch', 'skip'),
+    ballot('Csilla', 'maybe', 'skip', 'seen'),
+  ])
+
+  assert.equal(result.kind, 'winner')
+  assert.equal(result.completed, 3)
+  assert.equal(result.shortlist[0].movie.id, movies[0].id)
+  assert.deepEqual(result.shortlist[0].counts, { watch: 1, maybe: 2, skip: 0, seen: 0 })
+})
+
+test('uses the number of definite yes votes as the tiebreaker', () => {
+  const result = getResults(movies, [ballot('Anna', 'watch', 'maybe', 'skip'), ballot('Béla', 'watch', 'maybe', 'seen')])
+
+  assert.equal(result.kind, 'winner')
+  assert.deepEqual(result.shortlist.map(({ movie }) => movie.id), [movies[0].id, movies[1].id])
+  assert.deepEqual(result.shortlist[0].counts, { watch: 2, maybe: 0, skip: 0, seen: 0 })
+})
+
+test('keeps tied films in the original order with each voter’s actual choice', () => {
+  const result = getResults(movies, [
+    ballot('Anna', 'maybe', 'watch', 'maybe'),
+    ballot('Béla', 'seen', 'maybe', 'watch'),
+  ])
+
+  assert.equal(result.kind, 'tie')
+  assert.deepEqual(result.shortlist.map(({ movie, rank }) => [movie.id, rank]), [
+    [movies[1].id, 1], [movies[2].id, 1], [movies[0].id, 3],
+  ])
+  assert.deepEqual(result.shortlist[1].details, [{ name: 'Anna', vote: 'maybe' }, { name: 'Béla', vote: 'watch' }])
+})
+
+test('includes the next two supported films even with a clear winner', () => {
+  const result = getResults(candidates, [
+    ballot('Anna', 'watch', 'watch', 'maybe', 'maybe', 'skip'),
+    ballot('Béla', 'watch', 'maybe', 'maybe', 'skip', 'seen'),
+    ballot('Csilla', 'watch', 'skip', 'skip', 'skip', 'seen'),
+  ])
+
+  assert.equal(result.kind, 'winner')
+  assert.equal(result.cutoffTied, false)
+  assert.deepEqual(result.shortlist.map(({ movie, rank }) => [movie.id, rank]), [
+    [candidates[0].id, 1], [candidates[1].id, 2], [candidates[2].id, 3],
+  ])
+})
+
+test('limits a tie to three films using the frozen candidate order', () => {
+  const [first, second, third, fourth, fifth] = candidates
+  const result = getResults([fourth, second, first, third, fifth], [
+    ballot('Anna', 'watch', 'watch', 'watch', 'watch', 'skip'),
+    ballot('Béla', 'maybe', 'maybe', 'maybe', 'maybe', 'seen'),
+  ])
+
+  assert.equal(result.kind, 'tie')
+  assert.equal(result.cutoffTied, true)
+  assert.deepEqual(result.shortlist.map(({ movie, rank }) => [movie.id, rank]), [
+    [fourth.id, 1], [second.id, 1], [first.id, 1],
+  ])
+})
+
+test('flags a tie at the cutoff with a clear first place', () => {
+  const result = getResults(candidates, [
+    ballot('Anna', 'watch', 'maybe', 'maybe', 'maybe', 'skip'),
+    ballot('Béla', 'watch', 'maybe', 'maybe', 'maybe', 'seen'),
+  ])
+
+  assert.equal(result.kind, 'winner')
+  assert.equal(result.cutoffTied, true)
+  assert.deepEqual(result.shortlist.map(({ movie, rank }) => [movie.id, rank]), [
+    [candidates[0].id, 1], [candidates[1].id, 2], [candidates[2].id, 2],
+  ])
+})
+
+test('includes two films when only two have positive support in a partial match', () => {
+  const result = getResults(movies, [
+    ballot('Anna', 'watch', 'maybe', 'skip'),
+    ballot('Béla', 'skip', 'seen', 'skip'),
+  ])
+
+  assert.equal(result.kind, 'partial')
+  assert.equal(result.cutoffTied, false)
+  assert.deepEqual(result.shortlist.map(({ movie }) => movie.id), [movies[0].id, movies[1].id])
+})
+
+test('omits a second recommendation if no other film has positive support', () => {
+  const result = getResults(movies, [
+    ballot('Anna', 'watch', 'seen', 'skip'),
+    ballot('Béla', 'skip', 'skip', 'seen'),
+  ])
+
+  assert.equal(result.kind, 'partial')
+  assert.deepEqual(result.shortlist.map(({ movie }) => movie.id), [movies[0].id])
+})
+
+test('omits recommendations without positive or uncertain votes and ignores incomplete ballots', () => {
+  const result = getResults(movies, [ballot('Anna', 'seen', 'skip', 'seen'), ballot('Béla', 'watch')])
+
+  assert.deepEqual(result, { kind: 'empty', completed: 1, shortlist: [], cutoffTied: false })
+})

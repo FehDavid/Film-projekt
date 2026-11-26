@@ -1,37 +1,8 @@
 import { Logger } from '@nestjs/common'
-import { readFileSync } from 'node:fs'
-import { Pool } from 'pg'
 import { createApp } from './app.js'
+import { makePool } from './database.js'
 
 const logger = new Logger('RoomServer')
-
-function makePool(databaseUrl: string): Pool {
-  let url: URL
-  try {
-    url = new URL(databaseUrl)
-  } catch {
-    throw new Error('DATABASE_URL must be a PostgreSQL URL.')
-  }
-  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
-    throw new Error('DATABASE_URL must be a PostgreSQL URL.')
-  }
-
-  const caPath = process.env.DATABASE_SSL_CA || url.searchParams.get('sslrootcert')
-  const sslMode = url.searchParams.get('sslmode')
-  const host = url.searchParams.getAll('host').at(-1) || url.hostname
-  const local = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host.toLowerCase())
-  const tlsRequested = ['true', '1'].includes(url.searchParams.get('ssl') ?? '')
-    || (sslMode && sslMode !== 'disable') || url.searchParams.get('sslnegotiation') === 'direct'
-  const ssl = !local || caPath || tlsRequested
-    ? { rejectUnauthorized: true, ca: caPath ? readFileSync(caPath, 'utf8') : undefined }
-    : false
-  // node-postgres would otherwise allow URL parameters to replace the TLS configuration.
-  for (const key of ['ssl', 'sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'uselibpqcompat']) {
-    url.searchParams.delete(key)
-  }
-
-  return new Pool({ connectionString: url.toString(), ssl, connectionTimeoutMillis: 5_000 })
-}
 
 async function bootstrap(): Promise<void> {
   const { DATABASE_URL: databaseUrl, PUBLIC_ORIGIN: publicOrigin, PORT: portValue } = process.env
@@ -44,9 +15,14 @@ async function bootstrap(): Promise<void> {
   pool.on('error', () => logger.error('An idle database connection was lost.'))
 
   try {
-    await pool.query('SELECT 1 FROM film_app.rooms LIMIT 0').catch(() => {
+    await pool.query(`SELECT 1 FROM film_app.rooms CROSS JOIN film_app.round_movies
+      CROSS JOIN film_app.round_votes CROSS JOIN film_app.movie_metadata LIMIT 0`).catch(() => {
       throw new Error('Could not verify the room database. Check the connection and run the migrations.')
     })
+    const { rows: [database] } = await pool.query<{ server_encoding: string }>('SHOW server_encoding')
+    if (database.server_encoding !== 'UTF8') {
+      throw new Error('The room database must use UTF-8 encoding to store movie titles and descriptions.')
+    }
     const app = await createApp({ pool, publicOrigin })
     app.enableShutdownHooks()
     await app.listen(port, '127.0.0.1')

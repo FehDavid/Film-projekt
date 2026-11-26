@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import { mkdtemp, rmdir } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdtemp, readFile, rmdir } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import type { INestApplication } from '@nestjs/common'
 import EmbeddedPostgres from 'embedded-postgres'
-import { Pool } from 'pg'
+import { Client, Pool } from 'pg'
 import { io } from 'socket.io-client'
 import type { RoomErrorCode, RoomSnapshot } from '../../shared/rooms.js'
 
@@ -33,6 +33,7 @@ before(async () => {
     password: adminPassword,
     persistent: false,
     autoRehydrateSymlinks: true,
+    initdbFlags: ['--encoding=UTF8'],
     postgresFlags: ['-h', '127.0.0.1'],
     onLog: () => {},
   })
@@ -108,6 +109,10 @@ test('creates an invite before the host names themselves and retries return the 
   assert.deepEqual(first.participants, [])
   assert.equal(first.inviteUrl, `${publicOrigin}/?room=${first.code}`)
   assert.equal((await room('GET', `/${first.code}`)).viewer, null)
+  assert.equal(first.round, null)
+  await expectError('ROUND_NOT_STARTED', request('PUT', `/${first.code}/preferences`, token, {
+    genres: ['horror'], familiarity: 'any',
+  }))
   await expectError('ROOM_NOT_FOUND', request('GET', '/unknown-test-room-code'))
   await expectError('AUTH_REQUIRED', request('GET', `/${first.code}`, newToken()))
 })
@@ -180,6 +185,429 @@ test('notifies both participants and starts one immutable roster from the host o
 
 test('keeps the runtime database role from changing the schema', async () => {
   await assert.rejects(pool!.query('CREATE TABLE film_app.unexpected (id int)'), { code: '42501' })
+})
+
+async function prepareRound(guestCount: number) {
+  const host = newToken()
+  const created = await room('POST', '', host)
+  const path = `/${created.code}`
+  await room('PATCH', `${path}/me`, host, { nickname: 'Host' })
+  const guests = []
+  for (let index = 0; index < guestCount; index++) {
+    const token = newToken()
+    const joined = await room('POST', `${path}/join`, token, { nickname: `Guest ${index + 1}` })
+    assert(joined.viewer)
+    guests.push({ token, id: joined.viewer.id })
+  }
+  const started = await room('POST', `${path}/start`, host)
+  return { host, guests, path, started }
+}
+
+const hostPreference = { genres: ['horror', 'thriller'], familiarity: 'known' }
+const guestPreference = { genres: ['comedy'], familiarity: 'hidden' }
+
+test('stores only valid preferences and makes the submitted answers recoverable and private', async () => {
+  const { host, guests: [guest], path, started } = await prepareRound(1)
+  const preferencePath = `${path}/preferences`
+  assert(started.round)
+  assert.equal(started.round.participants.length, 2)
+  assert.equal(started.round.myPreference, null)
+  for (const body of [
+    { genres: [], familiarity: 'known' },
+    { genres: ['unknown'], familiarity: 'known' },
+    { genres: ['horror', 'horror'], familiarity: 'known' },
+    { genres: ['horror', 'comedy', 'thriller', 'drama'], familiarity: 'known' },
+    { genres: ['horror'], familiarity: 'other' },
+  ]) await expectError('INVALID_INPUT', request('PUT', preferencePath, host, body))
+  await expectError('AUTH_REQUIRED', request('PUT', preferencePath, newToken(), hostPreference))
+  const saved = await room('PUT', preferencePath, host, hostPreference)
+  assert.equal(saved.stage, 'genres')
+  assert.deepEqual(saved.round?.myPreference, hostPreference)
+  assert.equal(saved.round?.participants.filter(participant => participant.submitted).length, 1)
+  assert.deepEqual((await room('GET', path, host)).round?.myPreference, hostPreference)
+  assert.equal((await room('GET', path, guest.token)).round?.myPreference, null)
+  assert.equal((await room('GET', path)).round, null)
+  await expectError('PREFERENCES_LOCKED', request('PUT', preferencePath, host, guestPreference))
+})
+
+test('concurrent submissions publish one identical ordered list with ten distinct movies', async () => {
+  const { host, guests: [guest], path, started } = await prepareRound(1)
+  const preferencePath = `${path}/preferences`
+  const hostSocket = connect(started.code, host)
+  try {
+    await connected(hostSocket)
+    const changed = change(hostSocket)
+    await Promise.all([
+      room('PUT', preferencePath, host, hostPreference),
+      room('PUT', preferencePath, guest.token, guestPreference),
+      room('PUT', preferencePath, guest.token, guestPreference),
+    ])
+    assert((await changed).revision > started.revision)
+    const [hostView, guestView] = await Promise.all([room('GET', path, host), room('GET', path, guest.token)])
+    assert.equal(hostView.stage, 'movies')
+    assert.equal(guestView.stage, 'movies')
+    assert(hostView.round && guestView.round)
+    const movieIds = hostView.round.movies.map(movie => movie.id)
+    assert.equal(movieIds.length, 10)
+    assert.equal(new Set(movieIds).size, 10)
+    assert.deepEqual(guestView.round.movies, hostView.round.movies)
+    assert.equal(guestView.round.expanded, hostView.round.expanded)
+    assert.deepEqual(guestView.round.myPreference, guestPreference)
+    const retry = await room('PUT', preferencePath, host, { ...hostPreference, genres: [...hostPreference.genres].reverse() })
+    assert.equal(retry.revision, hostView.revision)
+    assert.deepEqual(retry.round?.movies, hostView.round.movies)
+    assert.equal((await room('POST', `${path}/start`, host)).roundId, started.roundId)
+    const stored = await pool!.query(
+      'SELECT movie_id FROM film_app.round_movies WHERE round_id = $1 ORDER BY position',
+      [started.roundId],
+    )
+    assert.deepEqual(stored.rows.map(row => row.movie_id), movieIds)
+  } finally {
+    hostSocket.disconnect()
+  }
+})
+
+test('only the host can remove an unsubmitted guest while preserving two active members', async () => {
+  const { host, guests: [first, second], path } = await prepareRound(2)
+  const participantPath = (id: string) => `${path}/round-participants/${id}`
+  await expectError('HOST_ONLY', request('DELETE', participantPath(second.id), first.token))
+  const removed = await room('DELETE', participantPath(second.id), host)
+  assert.equal(removed.round?.participants.filter(participant => !participant.removed).length, 2)
+  assert.equal((await room('DELETE', participantPath(second.id), host)).revision, removed.revision)
+  await expectError('NOT_ENOUGH_PARTICIPANTS', request('DELETE', participantPath(first.id), host))
+  const removedView = await room('GET', path, second.token)
+  assert.equal(removedView.round?.viewerRemoved, true)
+  assert.deepEqual(removedView.round?.participants, [])
+  assert.deepEqual(removedView.round?.movies, [])
+  await expectError('PARTICIPANT_REMOVED', request('PUT', `${path}/preferences`, second.token, guestPreference))
+})
+
+test('removing the last unsubmitted guest releases the shared list for the remaining members', async () => {
+  const { host, guests: [ready, pending], path } = await prepareRound(2)
+  await room('PUT', `${path}/preferences`, host, hostPreference)
+  const waiting = await room('PUT', `${path}/preferences`, ready.token, guestPreference)
+  assert.equal(waiting.stage, 'genres')
+  await expectError('PARTICIPANT_NOT_REMOVABLE', request('DELETE', `${path}/round-participants/${ready.id}`, host))
+  const list = await room('DELETE', `${path}/round-participants/${pending.id}`, host)
+  assert.equal(list.stage, 'movies')
+  assert.equal(list.round?.movies.length, 10)
+  assert.deepEqual((await room('GET', path, ready.token)).round?.movies, list.round?.movies)
+  assert.deepEqual((await room('GET', path, pending.token)).round?.movies, [])
+})
+
+async function openVoting(
+  preferences = [hostPreference, guestPreference],
+  removeGuest = false,
+) {
+  const { host, guests: [guest, removed], path } = await prepareRound(removeGuest ? 2 : 1)
+  if (removed) await room('DELETE', `${path}/round-participants/${removed.id}`, host)
+  await room('PUT', `${path}/preferences`, host, preferences[0])
+  const list = await room('PUT', `${path}/preferences`, guest.token, preferences[1])
+  assert(list.round && list.roundId)
+  return {
+    host, guest, removed, path, code: list.code, roundId: list.roundId,
+    movies: list.round.movies, revision: list.revision,
+    votePath: (movieId: string) => `${path}/votes/${encodeURIComponent(movieId)}`,
+  }
+}
+
+test('persists an ordered vote once under concurrent retries and returns the first unanswered movie', async () => {
+  const { host, guest, path, code, roundId, movies, revision, votePath } = await openVoting()
+  const [first, second, third] = movies
+  const guestBefore = await room('GET', path, guest.token)
+  const hostSocket = connect(code, host)
+  try {
+    await connected(hostSocket)
+    const [notification, retries] = await Promise.all([
+      change(hostSocket),
+      Promise.all([
+        room('PUT', votePath(first.id), host, { vote: 'seen' }),
+        room('PUT', votePath(first.id), host, { vote: 'seen' }),
+      ]),
+    ])
+    assert.strictEqual(notification.revision, revision + 1)
+    for (const snapshot of retries) {
+      assert.strictEqual(snapshot.revision, revision + 1)
+      assert.deepEqual(snapshot.round?.voting, { nextMovieId: second.id, completed: 0, total: 2 })
+    }
+    const reloaded = await room('GET', path, host)
+    assert.deepEqual(reloaded.round?.voting, retries[0].round?.voting)
+    assert.deepEqual(reloaded.round?.movies, movies)
+    assert.deepEqual(await room('GET', path, guest.token), { ...guestBefore, revision: revision + 1 })
+    assert.equal((await room('GET', path)).round, null)
+
+    const race = await Promise.all([
+      request('PUT', votePath(second.id), host, { vote: 'watch' }),
+      request('PUT', votePath(second.id), host, { vote: 'skip' }),
+    ])
+    assert.deepEqual(race.map(({ status }) => status).sort(), [200, 409])
+    assert.equal(race.find(({ status }) => status === 409)?.body.code, 'VOTE_CONFLICT')
+    assert.deepEqual((await room('GET', path, host)).round?.voting,
+      { nextMovieId: third.id, completed: 0, total: 2 })
+    const stored = await pool!.query('SELECT count(*)::int AS total FROM film_app.round_votes WHERE round_id = $1', [roundId])
+    assert.equal(stored.rows[0].total, 2)
+  } finally {
+    hostSocket.disconnect()
+  }
+})
+
+test('restricts votes to valid choices by active members for the current frozen movie', async () => {
+  const { host: waitingHost, path: waitingPath } = await prepareRound(1)
+  const { host, guest, removed, path, movies, revision, votePath } = await openVoting(undefined, true)
+  const other = await openVoting([
+    { genres: ['animation'], familiarity: 'any' },
+    { genres: ['animation'], familiarity: 'any' },
+  ])
+  const otherMovie = other.movies.find(movie => !movies.some(selected => selected.id === movie.id))
+  assert(otherMovie)
+  const vote = { vote: 'watch' }
+  const firstPath = votePath(movies[0].id)
+  await expectError('VOTING_NOT_OPEN', request('PUT', `${waitingPath}/votes/${movies[0].id}`, waitingHost, vote))
+  await expectError('AUTH_REQUIRED', request('PUT', firstPath, undefined, vote))
+  await expectError('AUTH_REQUIRED', request('PUT', firstPath, other.host, vote))
+  await expectError('PARTICIPANT_REMOVED', request('PUT', firstPath, removed.token, vote))
+  for (const body of [{}, { vote: 'unknown' }, { vote: ['watch'] }, { vote: 'constructor' }]) {
+    await expectError('INVALID_INPUT', request('PUT', firstPath, host, body))
+  }
+  await expectError('MOVIE_NOT_IN_ROUND', request('PUT', votePath(otherMovie.id), host, vote))
+  await expectError('VOTE_OUT_OF_ORDER', request('PUT', votePath(movies[1].id), host, vote))
+  await expectError('PARTICIPANT_NOT_REMOVABLE', request('DELETE', `${path}/round-participants/${guest.id}`, host))
+  assert.equal((await room('GET', path, host)).revision, revision)
+  assert.equal((await room('GET', path, removed.token)).round?.voting, null)
+})
+
+test('shares results once every active ballot is complete', async () => {
+  const { host, guest, removed, path, code, movies, votePath } = await openVoting(undefined, true)
+  const [first, second] = movies
+  const last = movies.at(-1)!
+  assert.equal((await room('GET', path, host)).round?.result, null)
+  for (const movie of movies.slice(0, -1)) {
+    const saved = await room('PUT', votePath(movie.id), host, { vote: movie === first ? 'watch' : 'seen' })
+    assert.equal(saved.round?.voting?.completed, 0)
+  }
+  const finished = await room('PUT', votePath(last.id), host, { vote: 'seen' })
+  assert.deepEqual(finished.round?.voting, { nextMovieId: null, completed: 1, total: 2 })
+  assert.equal(finished.round?.result, null)
+  const waiting = await room('GET', path, guest.token)
+  assert.deepEqual(waiting.round?.voting, { nextMovieId: first.id, completed: 1, total: 2 })
+  assert.equal(waiting.round?.result, null)
+
+  for (const movie of movies.slice(0, -1)) {
+    await room('PUT', votePath(movie.id), guest.token, { vote: movie === second ? 'maybe' : 'skip' })
+  }
+  const hostSocket = connect(code, host)
+  const guestSocket = connect(code, guest.token)
+  let finalVote: RoomSnapshot
+  try {
+    await Promise.all([connected(hostSocket), connected(guestSocket)])
+    const notifications = Promise.all([change(hostSocket), change(guestSocket)])
+    finalVote = await room('PUT', votePath(last.id), guest.token, { vote: 'skip' })
+    assert.deepEqual(await notifications, [{ revision: finalVote.revision }, { revision: finalVote.revision }])
+  } finally {
+    hostSocket.disconnect()
+    guestSocket.disconnect()
+  }
+
+  const latest = await room('GET', path, host)
+  assert.equal(latest.stage, 'movies')
+  assert.deepEqual(latest.round?.movies, movies)
+  assert.deepEqual(latest.round?.voting, { nextMovieId: null, completed: 2, total: 2 })
+  assert.deepEqual(latest.round?.result, {
+    kind: 'partial',
+    completed: 2,
+    cutoffTied: false,
+    shortlist: [
+      {
+        rank: 1, movie: first, counts: { watch: 1, maybe: 0, skip: 1, seen: 0 },
+        details: [{ name: 'Host', vote: 'watch' }, { name: 'Guest 1', vote: 'skip' }],
+      },
+      {
+        rank: 2, movie: second, counts: { watch: 0, maybe: 1, skip: 0, seen: 1 },
+        details: [{ name: 'Host', vote: 'seen' }, { name: 'Guest 1', vote: 'maybe' }],
+      },
+    ],
+  })
+  assert.deepEqual(finalVote.round?.result, latest.round?.result)
+  assert.deepEqual(await room('GET', path, guest.token), finalVote)
+  assert.deepEqual(await room('PUT', votePath(last.id), guest.token, { vote: 'skip' }), finalVote)
+  await expectError('VOTE_CONFLICT', request('PUT', votePath(first.id), host, { vote: 'maybe' }))
+
+  assert.equal((await room('GET', path)).round, null)
+  assert.equal((await room('GET', path, removed.token)).round?.result, null)
+  const outsider = newToken()
+  await room('POST', '', outsider)
+  await expectError('AUTH_REQUIRED', request('GET', path, outsider))
+})
+
+test('upgrades existing rounds and opens voting on an already frozen movie list', async () => {
+  const administrator = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
+  await administrator.connect()
+  try {
+    await administrator.query('CREATE DATABASE film_legacy_upgrade')
+  } finally {
+    await administrator.end()
+  }
+
+  const adminUrl = new URL(migrationEnvironment.MIGRATION_DATABASE_URL!)
+  const runtimeUrl = new URL(migrationEnvironment.DATABASE_URL!)
+  adminUrl.pathname = runtimeUrl.pathname = '/film_legacy_upgrade'
+  const legacy = new Client({ connectionString: adminUrl.href })
+  const host = newToken()
+  const frozenHost = newToken()
+  const frozenGuest = newToken()
+  const frozenMovies = Array.from({ length: 10 }, (_, index) => ({
+    id: `frozen-${10 - index}`,
+    title: `Frozen movie ${10 - index}`,
+    year: 2000,
+    duration: 100,
+    genres: ['comedy'],
+    familiarity: 'known',
+    synopsis: 'Previously selected movie.',
+  }))
+  let roundId: string
+  let frozenRoundId: string
+  await legacy.connect()
+  try {
+    await legacy.query(`CREATE SCHEMA film_app;
+      CREATE TABLE film_app.schema_migrations (
+        filename text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()
+      );`)
+    const applyLegacyMigration = async (filename: string) => {
+      const sql = (await readFile(`server/migrations/${filename}`, 'utf8')).replace(/\r\n/g, '\n')
+      await legacy.query(sql)
+      await legacy.query('INSERT INTO film_app.schema_migrations (filename, checksum) VALUES ($1, $2)',
+        [filename, createHash('sha256').update(sql).digest('hex')])
+    }
+    await applyLegacyMigration('001_create_rooms.sql')
+    const { rows: [roomRow] } = await legacy.query(
+      "INSERT INTO film_app.rooms (code, stage, revision) VALUES ('legacy-started', 'genres', 7) RETURNING id",
+    )
+    await legacy.query(`INSERT INTO film_app.participants (room_id, role, nickname, token_hash)
+      VALUES ($1, 'host', 'Host', $2), ($1, 'guest', 'Guest', $3)`,
+      [roomRow.id, createHash('sha256').update(host).digest('hex'), newToken()])
+    const { rows: [roundRow] } = await legacy.query('INSERT INTO film_app.rounds (room_id) VALUES ($1) RETURNING id', [roomRow.id])
+    roundId = roundRow.id
+    await legacy.query(`INSERT INTO film_app.round_participants (round_id, participant_id)
+      SELECT $1, id FROM film_app.participants WHERE room_id = $2`, [roundId, roomRow.id])
+
+    await applyLegacyMigration('002_round_preferences.sql')
+    const { rows: [frozenRoom] } = await legacy.query(
+      "INSERT INTO film_app.rooms (code, stage, revision) VALUES ('legacy-frozen', 'movies', 11) RETURNING id",
+    )
+    await legacy.query(`INSERT INTO film_app.participants (room_id, role, nickname, token_hash)
+      VALUES ($1, 'host', 'Host', $2), ($1, 'guest', 'Host', $3)`,
+      [frozenRoom.id, createHash('sha256').update(frozenHost).digest('hex'), createHash('sha256').update(frozenGuest).digest('hex')],
+    )
+    const { rows: [frozenRound] } = await legacy.query(
+      'INSERT INTO film_app.rounds (room_id, expanded) VALUES ($1, true) RETURNING id', [frozenRoom.id],
+    )
+    frozenRoundId = frozenRound.id
+    await legacy.query(`INSERT INTO film_app.round_participants (round_id, participant_id, genres, familiarity)
+      SELECT $1, id, ARRAY['comedy'], 'known' FROM film_app.participants WHERE room_id = $2`,
+      [frozenRoundId, frozenRoom.id])
+    await legacy.query(`INSERT INTO film_app.round_movies (round_id, position, movie_id, movie)
+      SELECT $1, position::int, movie ->> 'id', movie
+      FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS selected(movie, position)`,
+      [frozenRoundId, JSON.stringify(frozenMovies)])
+  } finally {
+    await legacy.end()
+  }
+
+  execFileSync(process.execPath, ['server/scripts/migrate.mjs'], {
+    env: { ...migrationEnvironment, MIGRATION_DATABASE_URL: adminUrl.href, DATABASE_URL: runtimeUrl.href },
+  })
+  const upgradedPool = new Pool({ connectionString: runtimeUrl.href })
+  const { createApp } = await import('../src/app.js')
+  const upgradedApp = await createApp({ pool: upgradedPool, publicOrigin })
+  try {
+    await upgradedApp.listen(0, '127.0.0.1')
+    const url = `${await upgradedApp.getUrl()}/api/rooms/legacy-started`
+    const headers = { Authorization: `Bearer ${host}` }
+    const response = await fetch(url, { headers })
+    assert.equal(response.status, 200)
+    const snapshot: RoomSnapshot = await response.json()
+    assert.equal(snapshot.stage, 'genres')
+    assert.equal(snapshot.roundId, roundId)
+    assert.equal(snapshot.revision, 7)
+    assert.equal(snapshot.round?.participants.length, 2)
+    assert.equal(snapshot.round?.myPreference, null)
+    assert.equal(snapshot.round?.voting, null)
+    assert.equal(snapshot.round?.result, null)
+    const saved = await fetch(`${url}/preferences`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(hostPreference),
+    })
+    assert.equal(saved.status, 200)
+    assert.deepEqual((await saved.json()).round.myPreference, hostPreference)
+
+    const frozenUrl = `${await upgradedApp.getUrl()}/api/rooms/legacy-frozen`
+    const frozenHeaders = { Authorization: `Bearer ${frozenHost}` }
+    const frozenResponse = await fetch(frozenUrl, { headers: frozenHeaders })
+    assert.equal(frozenResponse.status, 200)
+    const frozen: RoomSnapshot = await frozenResponse.json()
+    assert.equal(frozen.roundId, frozenRoundId)
+    assert.equal(frozen.revision, 11)
+    assert.equal(frozen.round?.expanded, true)
+    assert.deepEqual(frozen.round?.movies, frozenMovies)
+    assert.deepEqual(frozen.round?.voting, { nextMovieId: frozenMovies[0].id, completed: 0, total: 2 })
+    const votedResponse = await fetch(`${frozenUrl}/votes/${frozenMovies[0].id}`, {
+      method: 'PUT',
+      headers: { ...frozenHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vote: 'watch' }),
+    })
+    assert.equal(votedResponse.status, 200)
+    const voted: RoomSnapshot = await votedResponse.json()
+    assert.equal(voted.revision, 12)
+    assert.deepEqual(voted.round?.movies, frozenMovies)
+    assert.deepEqual(voted.round?.voting, { nextMovieId: frozenMovies[1].id, completed: 0, total: 2 })
+
+    await upgradedPool.query(`INSERT INTO film_app.round_votes (round_id, participant_id, movie_id, vote)
+      SELECT entry.round_id, entry.participant_id, candidate.movie_id,
+        CASE
+          WHEN candidate.position IN (1, 7) AND member.role = 'host' THEN 'watch'
+          WHEN candidate.position IN (4, 10) AND member.role = 'guest' THEN 'watch'
+          WHEN candidate.position IN (1, 4, 7, 10) THEN 'maybe'
+          ELSE 'seen'
+        END
+      FROM film_app.round_participants AS entry
+      JOIN film_app.participants AS member ON member.id = entry.participant_id
+      JOIN film_app.round_movies AS candidate ON candidate.round_id = entry.round_id
+      WHERE entry.round_id = $1
+      ON CONFLICT DO NOTHING`, [frozenRoundId])
+    const completedResponse = await fetch(frozenUrl, { headers: frozenHeaders })
+    assert.equal(completedResponse.status, 200)
+    const completed: RoomSnapshot = await completedResponse.json()
+    assert.deepEqual(completed.round?.result, {
+      kind: 'tie',
+      completed: 2,
+      cutoffTied: true,
+      shortlist: [
+        {
+          rank: 1, movie: frozenMovies[0], counts: { watch: 1, maybe: 1, skip: 0, seen: 0 },
+          details: [{ name: 'Host', vote: 'watch' }, { name: 'Host', vote: 'maybe' }],
+        },
+        {
+          rank: 1, movie: frozenMovies[3], counts: { watch: 1, maybe: 1, skip: 0, seen: 0 },
+          details: [{ name: 'Host', vote: 'maybe' }, { name: 'Host', vote: 'watch' }],
+        },
+        {
+          rank: 1, movie: frozenMovies[6], counts: { watch: 1, maybe: 1, skip: 0, seen: 0 },
+          details: [{ name: 'Host', vote: 'watch' }, { name: 'Host', vote: 'maybe' }],
+        },
+      ],
+    })
+    for (const [token, role] of [[frozenGuest, 'guest'], [frozenHost, 'host']]) {
+      const reloaded = await fetch(frozenUrl, { headers: { Authorization: `Bearer ${token}` } })
+      assert.equal(reloaded.status, 200)
+      const snapshot: RoomSnapshot = await reloaded.json()
+      assert.equal(snapshot.viewer?.role, role)
+      assert.deepEqual(snapshot.round?.result, completed.round?.result)
+    }
+  } finally {
+    await upgradedApp.close()
+    await upgradedPool.end()
+  }
 })
 
 test('reconnects automatically to the same room after a graceful server restart', async () => {

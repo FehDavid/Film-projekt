@@ -1,10 +1,32 @@
-export type RoomStage = 'lobby' | 'genres'
+import type { Movie, Preference } from '../src/catalog.js'
+import type { RoundResult } from '../src/results.js'
+
+export type RoomStage = 'lobby' | 'genres' | 'movies'
 export type RoomRole = 'host' | 'guest'
 
 export interface RoomParticipant {
   id: string
   nickname: string
   role: RoomRole
+}
+
+export interface RoundParticipant extends RoomParticipant {
+  submitted: boolean
+  removed: boolean
+}
+
+export interface RoundSnapshot {
+  participants: RoundParticipant[]
+  myPreference: Preference | null
+  movies: Movie[]
+  expanded: boolean
+  viewerRemoved: boolean
+  voting: {
+    nextMovieId: string | null
+    completed: number
+    total: number
+  } | null
+  result: RoundResult | null
 }
 
 export interface RoomSnapshot {
@@ -14,6 +36,7 @@ export interface RoomSnapshot {
   participants: RoomParticipant[]
   viewer: Omit<RoomParticipant, 'nickname'> & { nickname: string | null } | null
   roundId: string | null
+  round: RoundSnapshot | null
   inviteUrl: string
 }
 
@@ -25,5 +48,13 @@ export type RoomErrorCode =
   | 'ROOM_STARTED'
   | 'HOST_ONLY'
   | 'NOT_ENOUGH_PARTICIPANTS'
+  | 'ROUND_NOT_STARTED'
+  | 'PREFERENCES_LOCKED'
+  | 'PARTICIPANT_REMOVED'
+  | 'PARTICIPANT_NOT_REMOVABLE'
+  | 'VOTING_NOT_OPEN'
+  | 'MOVIE_NOT_IN_ROUND'
+  | 'VOTE_OUT_OF_ORDER'
+  | 'VOTE_CONFLICT'
   | 'TOKEN_CONFLICT'
   | 'SERVICE_UNAVAILABLE'

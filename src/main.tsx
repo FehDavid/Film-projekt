@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowLeft, Check, UserRound, X } from 'lucide-react'
 import { io } from 'socket.io-client'
-import type { RoomErrorCode, RoomSnapshot } from '../shared/rooms'
-import { genres, type Genre, type Movie } from './catalog'
-import { votes, type Vote } from './results'
-import { createRoom, getRoom, joinRoom, readRoomToken, RoomError, setRoomNickname, startRoom } from './room-api'
+import type { MovieMetadata as ProviderMovieMetadata, MovieMetadataById } from '../shared/movie-metadata'
+import type { RoomErrorCode, RoomSnapshot, RoundSnapshot } from '../shared/rooms'
+import { genres, type Familiarity, type Genre, type Movie, type Preference } from './catalog'
+import { votes, type RankedMovieResult, type RoundResult, type Vote } from './results'
+import {
+  createRoom, getRoom, joinRoom, readRoomToken, removeRoundParticipant, RoomError, setRoomNickname, startRoom,
+  submitRoomPreference, submitRoomVote,
+} from './room-api'
 import { beginVoting, loadSession, newSession, saveSession, type PlayMode, type Session } from './session'
 import '@fontsource/barlow-condensed/latin-700.css'
 import '@fontsource/barlow-condensed/latin-ext-700.css'
@@ -14,19 +18,29 @@ import './flow.css'
 
 const genreEntries = Object.entries(genres) as [Genre, string][]
 const voteOptions = Object.keys(votes) as Vote[]
-const familiarityOptions = [
-  ['known', 'Ismert filmet'],
-  ['hidden', 'Kevésbé ismert filmet'],
-  ['any', 'Jöhet mindkettő'],
-] as const
+const ratingFormat = new Intl.NumberFormat('hu-HU', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const familiarityLabels: Record<Familiarity, string> = {
+  known: 'Ismert filmet',
+  hidden: 'Kevésbé ismert filmet',
+  any: 'Jöhet mindkettő',
+}
+const familiarityOptions = Object.entries(familiarityLabels) as [Familiarity, string][]
 const roomErrors: Record<RoomErrorCode, string> = {
   AUTH_REQUIRED: 'A szobakapcsolat lejárt. Nyisd meg újra a meghívót.',
   INVALID_INPUT: 'Adj meg egy 1–24 karakteres becenevet.',
   ROOM_NOT_FOUND: 'A szoba nem található. Ellenőrizd a meghívó linkjét.',
   ROOM_FULL: 'A szoba megtelt. Legfeljebb tízen csatlakozhatnak.',
   ROOM_STARTED: 'A kör már elindult.',
-  HOST_ONLY: 'A kört a házigazda indíthatja el.',
+  HOST_ONLY: 'Ezt csak a házigazda teheti meg.',
   NOT_ENOUGH_PARTICIPANTS: 'A kör indításához legalább két résztvevőnek kell megadnia a becenevét.',
+  ROUND_NOT_STARTED: 'A kör még nem indult el.',
+  PREFERENCES_LOCKED: 'A választásodat már rögzítettük.',
+  PARTICIPANT_REMOVED: 'A házigazda kihagyott ebből a körből.',
+  PARTICIPANT_NOT_REMOVABLE: 'Ez a résztvevő már nem hagyható ki a körből.',
+  VOTING_NOT_OPEN: 'A szavazás még nem indult el.',
+  MOVIE_NOT_IN_ROUND: 'Ez a film nem szerepel ebben a válogatásban.',
+  VOTE_OUT_OF_ORDER: 'A szavazás állapota megváltozott. Frissítjük a szobát.',
+  VOTE_CONFLICT: 'Erre a filmre már rögzítettünk egy szavazatot.',
   TOKEN_CONFLICT: 'A csatlakozás nem sikerült. Próbáld meg egy másik böngészőből.',
   SERVICE_UNAVAILABLE: 'A szobaszolgáltatás átmenetileg nem érhető el. Próbáld újra.',
 }
@@ -43,11 +57,26 @@ function App() {
   })
   const [creatingRoom, setCreatingRoom] = useState(false)
   const [createError, setCreateError] = useState('')
+  const [metadata, setMetadata] = useState<MovieMetadataById>({})
+  const [roomVoting, setRoomVoting] = useState(false)
   const help = useRef<HTMLDialogElement>(null)
   const voteCount = session ? Object.keys(session.ballots).length : 0
   const pageKey = session ? session.stage + voteCount : 'home'
+  const voting = room ? roomVoting : session?.stage === 'voting'
 
   useEffect(() => saveSession(session), [session])
+
+  useEffect(() => {
+    const request = new AbortController()
+    fetch('/api/movies/metadata', { signal: request.signal }).then(response => {
+      if (response.ok) return response.json()
+    }).then(data => {
+      if (!request.signal.aborted && data && typeof data === 'object') setMetadata(data)
+    }).catch(() => {
+      // Keep the film cards usable when the providers are unavailable.
+    })
+    return () => request.abort()
+  }, [])
 
   useEffect(() => {
     if (room) return
@@ -62,10 +91,9 @@ function App() {
       url.searchParams.delete('room')
       history.replaceState(history.state, '', url)
       setRoom(null)
+      setRoomVoting(false)
       return
     }
-    if (voteCount > 0 && session?.stage === 'voting'
-      && !window.confirm('Kilépsz a körből? Az eddigi szavazataid törlődnek.')) return
     if (location.search) history.replaceState(null, '', location.pathname)
     setSession(null)
   }
@@ -94,16 +122,17 @@ function App() {
   return <>
     <header className="site-header">
       <div className="site-width header-inner">
-        <a className="brand" href="./" onClick={event => { event.preventDefault(); home() }}>
-          Ma nálam <em>film</em>
-        </a>
+        {voting ? <span className="brand">Ma nálam <em>film</em></span> :
+          <a className="brand" href="./" onClick={event => { event.preventDefault(); home() }}>
+            Ma nálam <em>film</em>
+          </a>}
         <button className="help-link" onClick={() => help.current?.showModal()}>
           Hogyan működik?
         </button>
       </div>
     </header>
-    {room ? <RoomFlow key={room.code} {...room} home={home} />
-      : session ? <FilmFlow session={session} update={setSession} home={home} />
+    {room ? <RoomFlow key={room.code} {...room} home={home} metadata={metadata} onVotingChange={setRoomVoting} />
+      : session ? <FilmFlow session={session} update={setSession} home={home} metadata={metadata} />
         : <Home onStart={start} creatingRoom={creatingRoom} error={createError} />}
     <dialog ref={help} aria-labelledby="help-title">
       <div className="dialog-heading">
@@ -111,10 +140,15 @@ function App() {
         <form method="dialog"><button className="icon-button" aria-label="Bezárás"><X aria-hidden /></button></form>
       </div>
       <ol>
-        <li>Egyéni módban válassz műfajt, majd szavazz a tíz kiválasztott filmre.</li>
-        <li>Társas módban oszd meg a meghívót. A házigazda elindíthatja a műfajválasztást, ha legalább ketten megadtátok a beceneveteket.</li>
+        <li>Egyéni módban add meg, milyen filmet keresel, majd szavazz a tíz kiválasztott filmre.</li>
+        <li>Társas módban a meghívóval és egy becenévvel csatlakozhatsz. A házigazda indítja a kört. Ha mindenki elküldte a választását, ugyanarra a tíz filmre szavaztok. A kör végén a szoba résztvevői láthatják egymás szavazatait az ajánlott filmeknél.</li>
       </ol>
-      <p className="muted">A társas mód jelenleg a műfajválasztásig érhető el.</p>
+      <section className="film-sources" aria-labelledby="film-sources-title">
+        <h3 id="film-sources-title">Filmadatok forrásai</h3>
+        <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer"><img src="./tmdb-logo.svg" alt="The Movie Database" width="110" /></a>
+        <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+        <p>Az IMDb-értékeléseket Brian Fritz <a href="https://www.omdbapi.com/" target="_blank" rel="noreferrer">OMDb API-ja</a> biztosítja (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a>).</p>
+      </section>
     </dialog>
   </>
 }
@@ -125,7 +159,7 @@ function Home({ onStart, creatingRoom, error }: { onStart: (mode: PlayMode) => v
   return <main className="site-width home">
     <div className="home-copy">
       <h1 tabIndex={-1}>Kivel filmezel<br /><em>ma este?</em></h1>
-      <p>Válassz műfajt, aztán szavazz a tíz filmre.</p>
+      <p>Válaszd ki, milyen filmhez van kedved ma este.</p>
       <div className="mode-grid" role="group" aria-label="Játékmód választása">
         <button className="mode-card" aria-pressed={selectedMode === 'solo'} disabled={creatingRoom} onClick={() => setSelectedMode('solo')}>
           <span className="mode-people" aria-hidden="true"><UserRound size={40} /></span>
@@ -153,9 +187,10 @@ interface FlowProps {
   session: Session
   update: (session: Session) => void
   home: () => void
+  metadata: MovieMetadataById
 }
 
-function FilmFlow({ session, update, home }: FlowProps) {
+function FilmFlow({ session, update, home, metadata }: FlowProps) {
   const { stage, movies, ballots, expanded, preference } = session
   const currentIndex = Object.keys(ballots).length
   const { familiarity } = preference
@@ -182,24 +217,13 @@ function FilmFlow({ session, update, home }: FlowProps) {
     {stage === 'genres' && <GenrePicker selected={preference.genres}
       update={genres => update({ ...session, preference: { ...preference, genres } })}
       next={() => update({ ...session, stage: 'familiarity' })} />}
-    {stage === 'familiarity' && <>
-      <FlowHeader kicker="2 / 2 · Beállítások" title="Mennyire ismert filmet keresel?" />
-      <form onSubmit={submitPreference}>
-        <div className="familiarity-list">
-          {familiarityOptions.map(([value, label]) =>
-            <button type="button" key={value} className="familiarity-option" aria-pressed={familiarity === value}
-              onClick={() => update({ ...session, preference: { ...preference, familiarity: value } })}>
-              <span>{label}</span>
-            </button>,
-          )}
-        </div>
-        <div className="flow-actions"><button className="button primary" disabled={!familiarity}>Szavazás indítása</button></div>
-      </form>
-    </>}
+    {stage === 'familiarity' && <FamiliarityPicker selected={familiarity}
+      update={familiarity => update({ ...session, preference: { ...preference, familiarity } })}
+      submit={submitPreference} submitLabel="Szavazás indítása" />}
     {stage === 'voting' && movies[currentIndex] && <>
       <FlowHeader title="Szavazz a filmekre" />
       <Progress value={currentIndex + 1} total={movies.length} label="film" context="Egyéni válogatás" />
-      <MovieCard key={movies[currentIndex].id} movie={movies[currentIndex]} />
+      <MovieCard key={movies[currentIndex].id} movie={movies[currentIndex]} metadata={metadata[movies[currentIndex].id]} />
       <VoteControls key={`vote-${movies[currentIndex].id}`} onConfirm={castVote} last={currentIndex === movies.length - 1} />
       {expanded && currentIndex === 0 && <p className="flow-alert">Kibővítettük a válogatást, hogy tíz különböző filmből választhass.</p>}
     </>}
@@ -213,14 +237,14 @@ function FilmFlow({ session, update, home }: FlowProps) {
   </main>
 }
 
-function GenrePicker({ selected, update, next }: { selected: Genre[]; update: (genres: Genre[]) => void; next?: () => void }) {
+function GenrePicker({ selected, update, next }: { selected: Genre[]; update: (genres: Genre[]) => void; next: () => void }) {
   function toggleGenre(genre: Genre) {
     const changed = selected.includes(genre) ? selected.filter(value => value !== genre) : [...selected, genre]
     if (changed.length <= 3) update(changed)
   }
 
   return <>
-    <FlowHeader kicker={next ? '1 / 2 · Beállítások' : 'Társas mód'} title="Milyen műfajhoz van kedved?">
+    <FlowHeader kicker="1 / 2 · Beállítások" title="Milyen műfajhoz van kedved?">
       Válassz legalább egy, legfeljebb három műfajt.
     </FlowHeader>
     <div className="choice-grid">
@@ -234,40 +258,77 @@ function GenrePicker({ selected, update, next }: { selected: Genre[]; update: (g
     </div>
     <div className="flow-actions">
       <span className="muted" aria-live="polite">{selected.length} / 3 kiválasztva</span>
-      <button className="button primary" disabled={!next || !selected.length} onClick={next}>Tovább</button>
+      <button className="button primary" disabled={!selected.length} onClick={next}>Tovább</button>
     </div>
-    {!next && <p className="flow-alert">A társas kör jelenleg a műfajválasztásig érhető el.</p>}
   </>
 }
 
-function VoteControls({ onConfirm, last }: { onConfirm: (vote: Vote) => void; last: boolean }) {
+interface FamiliarityPickerProps {
+  selected: Familiarity | null
+  update: (familiarity: Familiarity) => void
+  submit: (event: FormEvent<HTMLFormElement>) => void
+  submitLabel: string
+  disabled?: boolean
+}
+
+function FamiliarityPicker({ selected, update, submit, submitLabel, disabled }: FamiliarityPickerProps) {
+  return <>
+    <FlowHeader kicker="2 / 2 · Beállítások" title="Mennyire ismert filmet keresel?" />
+    <form onSubmit={submit}>
+      <div className="familiarity-list" role="group" aria-label="A film ismertsége">
+        {familiarityOptions.map(([value, label]) =>
+          <button type="button" key={value} className="familiarity-option" aria-pressed={selected === value}
+            disabled={disabled} onClick={() => update(value)}>
+            <span>{label}</span>
+          </button>,
+        )}
+      </div>
+      <div className="flow-actions"><button className="button primary" disabled={!selected || disabled}>{submitLabel}</button></div>
+    </form>
+  </>
+}
+
+function VoteControls({ onConfirm, last, saving = false }: { onConfirm: (vote: Vote) => void; last: boolean; saving?: boolean }) {
   const [selected, setSelected] = useState<Vote | null>(null)
 
   return <>
     <div className="vote-grid" role="group" aria-label="Szavazat">
       {voteOptions.map(vote => <button key={vote} className="vote-button" data-vote={vote}
-        aria-pressed={selected === vote} onClick={() => setSelected(vote)}>
+        aria-pressed={selected === vote} disabled={saving} onClick={() => setSelected(vote)}>
         {votes[vote]}<Check className="vote-check" size={14} aria-hidden />
       </button>)}
     </div>
     <div className="vote-actions">
-      <button className="button primary vote-next" disabled={!selected}
+      <button className="button primary vote-next" disabled={!selected || saving}
         onClick={event => { if (selected && event.detail <= 1) onConfirm(selected) }}>
-        {last ? 'Szavazás befejezése' : 'Tovább'}
+        {saving ? 'Mentés…' : last ? 'Szavazás befejezése' : 'Tovább'}
       </button>
     </div>
   </>
 }
 
-function RoomFlow({ code, initialSnapshot, home }: { code: string; initialSnapshot?: RoomSnapshot; home: () => void }) {
+type RoomAction = 'nickname' | 'start' | 'preference' | 'removal' | 'vote'
+
+interface RoomFlowProps {
+  code: string
+  initialSnapshot?: RoomSnapshot
+  home: () => void
+  metadata: MovieMetadataById
+  onVotingChange: (voting: boolean) => void
+}
+
+function RoomFlow({ code, initialSnapshot, home, metadata, onVotingChange }: RoomFlowProps) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(initialSnapshot ?? null)
   const [loadError, setLoadError] = useState('')
-  const [actionError, setActionError] = useState('')
+  const [actionError, setActionError] = useState<{ action: RoomAction; stage: RoomSnapshot['stage']; movieId?: string; message: string } | null>(null)
   const [connectionOffline, setConnectionOffline] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [pending, setPending] = useState<'nickname' | 'start' | null>(null)
+  const [pending, setPending] = useState<RoomAction | null>(null)
   const [nickname, setNickname] = useState('')
+  const [preferenceStep, setPreferenceStep] = useState<'genres' | 'familiarity'>('genres')
   const [selectedGenres, setSelectedGenres] = useState<Genre[]>([])
+  const [familiarity, setFamiliarity] = useState<Familiarity | null>(null)
+  const actionInFlight = useRef(false)
   const main = useRef<HTMLElement>(null)
   const retryConnection = useRef<(() => void) | null>(null)
   const trimmedNickname = nickname.trim()
@@ -276,9 +337,23 @@ function RoomFlow({ code, initialSnapshot, home }: { code: string; initialSnapsh
   const token = viewer ? readRoomToken(code) : null
   const host = viewer?.role === 'host'
   const stage = snapshot?.stage
-  const screen = viewer ? stage : stage === 'lobby' ? 'invite' : stage
+  const round = snapshot?.round
+  const nextMovieId = round?.voting?.nextMovieId
   const occupiedSeats = snapshot ? snapshot.participants.length
     + Number(!snapshot.participants.some(participant => participant.role === 'host')) : 0
+
+  let screen: 'loading' | 'lobby' | 'invite' | 'started' | 'removed' | 'movies' | 'results' | 'waiting' | 'genres' | 'familiarity' = 'loading'
+  if (stage === 'lobby') screen = viewer ? 'lobby' : 'invite'
+  else if (snapshot) {
+    if (!viewer || !round) screen = 'started'
+    else if (round.viewerRemoved) screen = 'removed'
+    else if (stage === 'movies') screen = nextMovieId === null && round.result ? 'results' : 'movies'
+    else screen = round.myPreference ? 'waiting' : preferenceStep
+  }
+  const votingInProgress = screen === 'movies' && typeof nextMovieId === 'string'
+  const visibleError = actionError && actionError.stage === stage
+    && (actionError.action !== 'preference' || screen === 'familiarity')
+    && (actionError.action !== 'vote' || actionError.movieId === nextMovieId) ? actionError.message : null
 
   const updateSnapshot = useCallback((next: RoomSnapshot) => {
     setSnapshot(current => current && current.revision > next.revision ? current : next)
@@ -358,7 +433,8 @@ function RoomFlow({ code, initialSnapshot, home }: { code: string; initialSnapsh
 
     retryConnection.current = () => {
       clearRetry()
-      retry()
+      if (!socket.connected && !socket.active) socket.connect()
+      refresh()
     }
     socket.on('connect', refresh)
     socket.on('room:changed', refresh)
@@ -380,42 +456,75 @@ function RoomFlow({ code, initialSnapshot, home }: { code: string; initialSnapsh
 
   useEffect(() => {
     window.scrollTo(0, 0)
-    main.current?.querySelector('h1')?.focus({ preventScroll: true })
-  }, [screen])
+    const heading = main.current?.querySelector<HTMLElement>('.movie-copy h2') ?? main.current?.querySelector('h1')
+    heading?.focus({ preventScroll: true })
+  }, [screen, nextMovieId])
 
-  async function saveNickname(event: FormEvent<HTMLFormElement>) {
+  useLayoutEffect(() => onVotingChange(votingInProgress), [onVotingChange, votingInProgress])
+
+  async function runRoomAction(action: RoomAction, request: () => Promise<RoomSnapshot>, movieId?: string) {
+    if (!stage || actionInFlight.current) return
+    actionInFlight.current = true
+    setPending(action)
+    setActionError(null)
+    try {
+      updateSnapshot(await request())
+    } catch (error) {
+      let message = roomErrorMessage(error)
+      const errorCode = error instanceof RoomError ? error.code : 'SERVICE_UNAVAILABLE'
+      if (action === 'preference' && errorCode === 'INVALID_INPUT') {
+        message = 'Válassz egy–három műfajt, és add meg, mennyire ismert filmet keresel.'
+      }
+      if (action === 'vote' && (errorCode === 'SERVICE_UNAVAILABLE' || errorCode === 'INVALID_INPUT')) {
+        message = 'A szavazat mentése nem sikerült. Próbáld újra.'
+      }
+      if (action === 'vote' && (errorCode === 'VOTE_CONFLICT' || errorCode === 'VOTE_OUT_OF_ORDER')) retryConnection.current?.()
+      setActionError({ action, stage, movieId, message })
+    } finally {
+      actionInFlight.current = false
+      setPending(null)
+    }
+  }
+
+  function saveNickname(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!trimmedNickname || nicknameTooLong || pending) return
-
-    setPending('nickname')
-    setActionError('')
-    try {
-      const next = host && token
-        ? await setRoomNickname(code, token, trimmedNickname)
-        : await joinRoom(code, trimmedNickname)
-      updateSnapshot(next)
-    } catch (error) {
-      setActionError(roomErrorMessage(error))
-    } finally {
-      setPending(null)
-    }
+    if (!trimmedNickname || nicknameTooLong) return
+    void runRoomAction('nickname', () => host && token
+      ? setRoomNickname(code, token, trimmedNickname)
+      : joinRoom(code, trimmedNickname))
   }
 
-  async function startRound() {
-    if (!snapshot || !host || !viewer.nickname || !token || pending || snapshot.participants.length < 2) return
-    setPending('start')
-    setActionError('')
-    try {
-      updateSnapshot(await startRoom(code, token))
-    } catch (error) {
-      setActionError(roomErrorMessage(error))
-    } finally {
-      setPending(null)
-    }
+  function startRound() {
+    if (!snapshot || !host || !viewer.nickname || !token || snapshot.participants.length < 2) return
+    void runRoomAction('start', () => startRoom(code, token))
   }
 
-  return <main className="site-width flow" ref={main}>
-    <button className="flow-back" onClick={home}><ArrowLeft size={17} aria-hidden /> Kezdőlap</button>
+  function savePreference(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!selectedGenres.length || !familiarity || !token || screen !== 'familiarity') return
+    void runRoomAction('preference', () => submitRoomPreference(code, token, { genres: selectedGenres, familiarity }))
+  }
+
+  function removeParticipant(participantId: string) {
+    if (!host || !token || stage !== 'genres') return
+    void runRoomAction('removal', () => removeRoundParticipant(code, token, participantId))
+  }
+
+  function saveVote(vote: Vote) {
+    if (screen !== 'movies' || !token || !nextMovieId) return
+    void runRoomAction('vote', () => submitRoomVote(code, token, nextMovieId, vote), nextMovieId)
+  }
+
+  function backToGenres() {
+    if (actionError?.action === 'preference') setActionError(null)
+    setPreferenceStep('genres')
+  }
+
+  return <main className={`site-width flow${votingInProgress ? ' wide voting' : ''}`} ref={main}>
+    {!votingInProgress && <button className="flow-back" disabled={screen === 'familiarity' && pending === 'preference'}
+      onClick={screen === 'familiarity' ? backToGenres : home}>
+      <ArrowLeft size={17} aria-hidden /> {screen === 'familiarity' ? 'Műfajok' : 'Kezdőlap'}
+    </button>}
     {!snapshot && <>
       <FlowHeader kicker="Társas mód" title="Várószoba" />
       {loadError ? <>
@@ -423,13 +532,26 @@ function RoomFlow({ code, initialSnapshot, home }: { code: string; initialSnapsh
         <button className="button secondary" onClick={() => { setLoadError(''); setAttempt(attempt + 1) }}>Újrapróbálás</button>
       </> : <p role="status">A szoba betöltése…</p>}
     </>}
-    {snapshot?.stage === 'genres' && (viewer
-      ? <GenrePicker selected={selectedGenres} update={setSelectedGenres} />
-      : <FlowHeader kicker="Társas mód" title="A kör már elindult" />)}
+    {screen === 'started' && <FlowHeader kicker="Társas mód" title="A kör már elindult" />}
+    {screen === 'removed' && <FlowHeader kicker="Társas mód" title="Kimaradtál ebből a körből">
+      A házigazda nélküled folytatja a kört.
+    </FlowHeader>}
+    {screen === 'genres' && <GenrePicker selected={selectedGenres} update={setSelectedGenres}
+      next={() => setPreferenceStep('familiarity')} />}
+    {screen === 'familiarity' && <FamiliarityPicker selected={familiarity} update={setFamiliarity} submit={savePreference}
+      disabled={pending !== null} submitLabel={pending === 'preference' ? 'Beküldés…' : 'Választás beküldése'} />}
+    {screen === 'waiting' && round?.myPreference && <>
+      <FlowHeader kicker="Társas mód" title="Várunk a többiekre">
+        A közös válogatás megjelenik, amint minden résztvevő beküldte a választását.
+      </FlowHeader>
+      <SavedPreference preference={round.myPreference} />
+    </>}
+    {screen === 'movies' && round && <SharedRoundVoting round={round} metadata={metadata} saving={pending !== null} onConfirm={saveVote} />}
+    {screen === 'results' && round?.result && <SharedResults result={round.result} metadata={metadata} />}
     {snapshot?.stage === 'lobby' && <>
       <FlowHeader kicker="Társas mód" title="Várószoba">
-        {host ? 'Küldd el a meghívót a többieknek, majd indítsd el a műfajválasztást.'
-          : viewer ? 'A házigazda indítja majd a műfajválasztást.' : 'Adj meg egy becenevet a csatlakozáshoz.'}
+        {host ? 'Küldd el a meghívót a többieknek, majd indítsd el a kört.'
+          : viewer ? 'A házigazda indítja majd a kört.' : 'Adj meg egy becenevet a csatlakozáshoz.'}
       </FlowHeader>
       {host && <div className="flow-panel"><RoomInvite url={snapshot.inviteUrl} /></div>}
       {!viewer?.nickname && <form className="flow-panel" onSubmit={saveNickname}>
@@ -464,13 +586,158 @@ function RoomFlow({ code, initialSnapshot, home }: { code: string; initialSnapsh
           {snapshot.participants.length < 2 && <span className="muted">A kezdéshez legalább két becenév szükséges.</span>}
         </div>}
       </section>}
-      {actionError && <p className="flow-alert" role="alert">{actionError}</p>}
     </>}
+    {visibleError && <p className="flow-alert" role="alert">{visibleError}</p>}
+    {round && viewer && (screen === 'waiting' || (host && (screen === 'genres' || screen === 'familiarity')))
+      && <RoundProgress participants={round.participants} viewerId={viewer.id} busy={pending !== null}
+        remove={host ? removeParticipant : undefined} />}
     {viewer && connectionOffline && <div className="flow-actions">
       <span className="muted" role="status">Az élő kapcsolat megszakadt. Újracsatlakozás…</span>
       <button className="button secondary" onClick={() => retryConnection.current?.()}>Frissítés</button>
     </div>}
   </main>
+}
+
+function SavedPreference({ preference }: { preference: Preference }) {
+  return <p className="muted"><strong>Rögzített választásod</strong> · {preference.genres.map(genre => genres[genre]).join(', ')} · {familiarityLabels[preference.familiarity]}</p>
+}
+
+interface RoundProgressProps {
+  participants: RoundSnapshot['participants']
+  viewerId: string
+  busy: boolean
+  remove?: (participantId: string) => void
+}
+
+function RoundProgress({ participants, viewerId, busy, remove }: RoundProgressProps) {
+  const active = participants.filter(participant => !participant.removed)
+  const submitted = active.filter(participant => participant.submitted).length
+
+  return <section className="flow-panel round-progress" aria-labelledby="round-participants-title">
+    <div className="lobby-heading">
+      <h2 id="round-participants-title">Résztvevők</h2>
+      <span className="muted" role="status">{submitted} / {active.length} válasz beérkezett</span>
+    </div>
+    <ul className="participant-list">
+      {participants.map(participant => {
+        const self = participant.id === viewerId
+        const status = participant.removed ? 'Kihagyva' : participant.submitted ? 'Beküldve' : 'Még választ'
+        return <li key={participant.id}>
+          <strong className="participant-name">{participant.nickname}</strong>
+          <div className="participant-actions">
+            <span className="participant-tag">{status}{self ? ' · Te' : ''}</span>
+            {remove && active.length > 2 && !self && !participant.submitted && !participant.removed
+              && <button className="button secondary" disabled={busy} aria-label={`${participant.nickname} kihagyása a körből`}
+                onClick={() => remove(participant.id)}>Kihagyás</button>}
+          </div>
+        </li>
+      })}
+    </ul>
+  </section>
+}
+
+interface SharedRoundVotingProps {
+  round: RoundSnapshot
+  metadata: MovieMetadataById
+  saving: boolean
+  onConfirm: (vote: Vote) => void
+}
+
+function SharedRoundVoting({ round, metadata, saving, onConfirm }: SharedRoundVotingProps) {
+  const { movies, voting } = round
+  const currentIndex = movies.findIndex(movie => movie.id === voting?.nextMovieId)
+  const movie = movies[currentIndex]
+  if (movie) return <>
+    <FlowHeader title="Szavazz a filmekre" />
+    <Progress value={currentIndex + 1} total={movies.length} label="film" context="Közös válogatás" />
+    <MovieCard key={movie.id} movie={movie} metadata={metadata[movie.id]} collapseSynopsis />
+    <VoteControls key={`vote-${movie.id}`} onConfirm={onConfirm} last={currentIndex === movies.length - 1} saving={saving} />
+    {round.expanded && currentIndex === 0 && <p className="flow-alert">Kibővítettük a válogatást, hogy tíz különböző filmből választhassatok.</p>}
+  </>
+
+  if (!voting || voting.nextMovieId !== null) return <>
+    <FlowHeader title="A közös válogatásotok" />
+    <p role="status">A szavazás betöltése…</p>
+  </>
+
+  const complete = voting.completed === voting.total
+  return <>
+    <FlowHeader kicker="Társas mód" title={complete ? 'Mindenki leadta a szavazatát' : 'Várunk a többiekre'}>
+      {complete ? 'A közös eredmény hamarosan megjelenik.' : 'Rögzítettük a szavazataidat.'}
+    </FlowHeader>
+    <p className="muted" role="status">{voting.completed} / {voting.total} résztvevő végzett a szavazással.</p>
+  </>
+}
+
+const resultCopy: Record<RoundResult['kind'], { title: string; description: string }> = {
+  winner: {
+    title: 'Közös választás',
+    description: 'Az első helyezett filmre mindenki „Megnézném” vagy „Talán” szavazatot adott.',
+  },
+  partial: {
+    title: 'Legközelebbi találat',
+    description: 'A sorrendet a „Megnézném” és a „Talán” szavazatok összege adja. Ha ez egyenlő, a több „Megnézném” szavazat dönt.',
+  },
+  tie: {
+    title: 'Holtverseny az első helyen',
+    description: 'Az első helyen álló filmek ugyanannyi „Megnézném” és ugyanannyi „Talán” szavazatot kaptak.',
+  },
+  empty: {
+    title: 'Nincs közös találat',
+    description: 'Egyik filmre sem érkezett „Megnézném” vagy „Talán” szavazat. A kezdőlapon új szobát indíthattok.',
+  },
+}
+
+function SharedResults({ result, metadata }: { result: RoundResult; metadata: MovieMetadataById }) {
+  const { title, description } = resultCopy[result.kind]
+  const { completed, shortlist, cutoffTied } = result
+  const isTopThree = shortlist.length === 3
+  return <div className="shared-results">
+    <FlowHeader kicker="Társas eredmény" title={isTopThree ? 'Top 3 film' : title}>
+      {!isTopThree && description}
+    </FlowHeader>
+    {isTopThree && <p className="result-summary muted"><strong>{title}.</strong> {description}</p>}
+    <p className="result-participant-count muted">{completed} résztvevő adta le a szavazatait.</p>
+    {cutoffTied && <p className="result-cutoff-note muted">
+      A lista határán az eredeti filmsorrend döntött a holtversenyben.
+    </p>}
+    {shortlist.length > 0 && <ol className="result-shortlist" role="list" aria-label="Filmek rangsora">
+      {shortlist.map(entry => <li key={entry.movie.id} value={entry.rank}>
+        <SharedResultCard result={entry} completed={completed} metadata={metadata[entry.movie.id]} />
+      </li>)}
+    </ol>}
+  </div>
+}
+
+function SharedResultCard({ result, completed, metadata }: {
+  result: RankedMovieResult
+  completed: number
+  metadata?: ProviderMovieMetadata
+}) {
+  const titleId = useId()
+  const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null)
+  const { movie, counts, details, rank } = result
+  const posterUrl = metadata?.posterUrl
+  return <article className={`result-card${rank === 1 ? ' featured' : ''}`} aria-labelledby={titleId}>
+    <p className="result-rank">{rank}. hely</p>
+    <div className="result-card-header">
+      {posterUrl && posterUrl !== failedPosterUrl &&
+        <img className="result-poster" src={posterUrl} alt="" loading="lazy" decoding="async" onError={() => setFailedPosterUrl(posterUrl)} />}
+      <div className="result-film">
+        <h2 id={titleId}>{movie.title}</h2>
+        <MovieMetadata movie={movie} />
+        <MovieRating rating={metadata?.imdbRating} />
+      </div>
+    </div>
+    <p className="result-positive"><strong>{counts.watch + counts.maybe} / {completed}</strong> néző nyitott rá.</p>
+    <dl className="result-counts" aria-label="Szavazatok összesítése">
+      {voteOptions.map(vote => <div key={vote}><dt>{votes[vote]}</dt><dd>{counts[vote]}</dd></div>)}
+    </dl>
+    <details className="vote-details">
+      <summary aria-label={`Szavazatok részletei – ${movie.title}`}>Szavazatok részletei</summary>
+      <ul>{details.map(({ name, vote }, index) => <li key={index}><strong>{name}</strong><span>{votes[vote]}</span></li>)}</ul>
+    </details>
+  </article>
 }
 
 function RoomInvite({ url }: { url: string }) {
@@ -517,21 +784,40 @@ function Progress({ value, total, label, context }: { value: number; total: numb
   </div>
 }
 
-function MovieCard({ movie }: { movie: Movie }) {
+function MovieCard({ movie, metadata, collapseSynopsis = false }: {
+  movie: Movie
+  metadata?: ProviderMovieMetadata
+  collapseSynopsis?: boolean
+}) {
+  const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null)
+  const posterUrl = metadata?.posterUrl
+
   return <article className="movie-card">
-    <div className="movie-poster" data-genre={movie.genres[0]} aria-hidden>
-      <span className="poster-year">{movie.year}</span><span>{movie.title}</span>
+    <div className="movie-poster">
+      {posterUrl && posterUrl !== failedPosterUrl
+        ? <img key={posterUrl} src={posterUrl} alt={`${movie.title} filmplakátja`} decoding="async" onError={() => setFailedPosterUrl(posterUrl)} />
+        : <div className="poster-fallback" data-genre={movie.genres[0]} aria-hidden>
+          <span className="poster-year">{movie.year}</span><span>{movie.title}</span>
+        </div>}
     </div>
     <div className="movie-copy">
       <h2 tabIndex={-1}>{movie.title}</h2>
       <MovieMetadata movie={movie} />
-      <p className="movie-synopsis">{movie.synopsis}</p>
+      <MovieRating rating={metadata?.imdbRating} showMissing />
+      {collapseSynopsis ? <ResultSynopsis synopsis={movie.synopsis} /> : <p className="movie-synopsis">{movie.synopsis}</p>}
     </div>
   </article>
 }
 
 function MovieMetadata({ movie }: { movie: Movie }) {
   return <p className="movie-meta">{movie.year} · {movie.duration} perc · {movie.genres.map(genre => genres[genre]).join(', ')}</p>
+}
+
+function MovieRating({ rating, showMissing = false }: { rating?: ProviderMovieMetadata['imdbRating']; showMissing?: boolean }) {
+  if (typeof rating === 'number' && Number.isFinite(rating)) {
+    return <p className="movie-rating">IMDb <strong>{ratingFormat.format(rating)}/10</strong></p>
+  }
+  return showMissing ? <p className="movie-rating">Nincs IMDb-adat</p> : null
 }
 
 function ResultSynopsis({ synopsis }: { synopsis: string }) {

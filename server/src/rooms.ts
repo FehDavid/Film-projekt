@@ -1,11 +1,18 @@
 import { randomBytes } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import type { RoomSnapshot, RoomStage } from '../../shared/rooms.js'
+import type { RoomSnapshot, RoomStage, RoundSnapshot } from '../../shared/rooms.js'
+import { selectMovies } from '../../src/catalog.js'
+import type { Preference } from '../../src/catalog.js'
+import { getResults } from '../../src/results.js'
+import type { Ballot, Vote } from '../../src/results.js'
 import { RoomError } from './room-input.js'
 
 type Queryable = Pick<Pool, 'query'>
 type Viewer = NonNullable<RoomSnapshot['viewer']>
-type SnapshotRow = Omit<RoomSnapshot, 'inviteUrl'>
+type SnapshotRow = Omit<RoomSnapshot, 'inviteUrl' | 'round'> & {
+  round: Omit<RoundSnapshot, 'result'> | null
+  ballots: Ballot[] | null
+}
 
 interface LockedRoom {
   id: string
@@ -14,6 +21,13 @@ interface LockedRoom {
 
 interface Membership extends Viewer {
   code: string
+}
+
+interface RoundEntry {
+  id: string
+  roundId: string
+  preference: Preference | null
+  removed: boolean
 }
 
 const ROOM_CAPACITY = 10
@@ -105,7 +119,7 @@ export class Rooms {
       const room = await this.lockRoom(client, code)
       const host = await this.requireMember(client, code, hash)
       if (host.role !== 'host') throw new RoomError('HOST_ONLY')
-      if (room.stage === 'genres') return false
+      if (room.stage !== 'lobby') return false
 
       const { rows: named } = await client.query<{ id: string }>(
         'SELECT id FROM film_app.participants WHERE room_id = $1 AND nickname IS NOT NULL',
@@ -127,33 +141,231 @@ export class Rooms {
     })
   }
 
+  submitPreference(code: string, hash: string, preference: Preference): Promise<RoomSnapshot> {
+    return this.mutate(code, hash, async (client) => {
+      const room = await this.lockRoom(client, code)
+      const member = await this.requireMember(client, code, hash)
+      const participants = await this.readRoundParticipants(client, room)
+      const entry = participants.find(participant => participant.id === member.id)
+      if (!entry) throw new RoomError('AUTH_REQUIRED')
+      if (entry.removed) throw new RoomError('PARTICIPANT_REMOVED')
+      if (entry.preference) {
+        if (entry.preference.familiarity === preference.familiarity &&
+            entry.preference.genres.length === preference.genres.length &&
+            entry.preference.genres.every((genre, index) => genre === preference.genres[index])) return false
+        throw new RoomError('PREFERENCES_LOCKED')
+      }
+      if (room.stage === 'movies') throw new RoomError('PREFERENCES_LOCKED')
+
+      await client.query(
+        `UPDATE film_app.round_participants SET genres = $3, familiarity = $4
+         WHERE round_id = $1 AND participant_id = $2`,
+        [entry.roundId, entry.id, preference.genres, preference.familiarity],
+      )
+      entry.preference = preference
+      await this.completeRoundIfReady(client, room.id, entry.roundId, participants)
+      return true
+    })
+  }
+
+  submitVote(code: string, hash: string, movieId: string, vote: Vote): Promise<RoomSnapshot> {
+    return this.mutate(code, hash, async (client) => {
+      const room = await this.lockRoom(client, code)
+      const member = await this.requireMember(client, code, hash)
+      if (room.stage !== 'movies') throw new RoomError('VOTING_NOT_OPEN')
+      const participants = await this.readRoundParticipants(client, room)
+      const entry = participants.find(participant => participant.id === member.id)
+      if (!entry) throw new RoomError('AUTH_REQUIRED')
+      if (entry.removed) throw new RoomError('PARTICIPANT_REMOVED')
+
+      const { rows: movies } = await client.query<{ movieId: string; vote: Vote | null }>(
+        `SELECT candidate.movie_id AS "movieId", ballot.vote
+         FROM film_app.round_movies AS candidate
+         LEFT JOIN film_app.round_votes AS ballot
+           ON ballot.round_id = candidate.round_id AND ballot.movie_id = candidate.movie_id
+             AND ballot.participant_id = $2
+         WHERE candidate.round_id = $1
+         ORDER BY candidate.position`,
+        [entry.roundId, entry.id],
+      )
+      const movie = movies.find(candidate => candidate.movieId === movieId)
+      if (!movie) throw new RoomError('MOVIE_NOT_IN_ROUND')
+      if (movie.vote === vote) return false
+      if (movie.vote !== null) throw new RoomError('VOTE_CONFLICT')
+      if (movies.find(candidate => candidate.vote === null) !== movie) {
+        throw new RoomError('VOTE_OUT_OF_ORDER')
+      }
+
+      await client.query(
+        `INSERT INTO film_app.round_votes (round_id, participant_id, movie_id, vote)
+         VALUES ($1, $2, $3, $4)`,
+        [entry.roundId, entry.id, movie.movieId, vote],
+      )
+      return true
+    })
+  }
+
+  removeRoundParticipant(code: string, hash: string, participantId: string): Promise<RoomSnapshot> {
+    return this.mutate(code, hash, async (client) => {
+      const room = await this.lockRoom(client, code)
+      const host = await this.requireMember(client, code, hash)
+      if (host.role !== 'host') throw new RoomError('HOST_ONLY')
+      const participants = await this.readRoundParticipants(client, room)
+      const entry = participants.find(participant => participant.id === participantId)
+      if (!entry || entry.id === host.id) throw new RoomError('PARTICIPANT_NOT_REMOVABLE')
+      if (entry.removed) return false
+      if (entry.preference || room.stage !== 'genres') throw new RoomError('PARTICIPANT_NOT_REMOVABLE')
+      if (participants.filter(participant => !participant.removed).length <= 2) {
+        throw new RoomError('NOT_ENOUGH_PARTICIPANTS')
+      }
+
+      await client.query(
+        `UPDATE film_app.round_participants SET removed_at = now()
+         WHERE round_id = $1 AND participant_id = $2`,
+        [entry.roundId, entry.id],
+      )
+      entry.removed = true
+      await this.completeRoundIfReady(client, room.id, entry.roundId, participants)
+      return true
+    })
+  }
+
+  private async readRoundParticipants(client: PoolClient, room: LockedRoom): Promise<RoundEntry[]> {
+    if (room.stage === 'lobby') throw new RoomError('ROUND_NOT_STARTED')
+    const { rows } = await client.query<RoundEntry>(
+      `SELECT participant_id AS id, round_id AS "roundId", removed_at IS NOT NULL AS removed,
+         CASE WHEN genres IS NOT NULL THEN json_build_object(
+           'genres', genres, 'familiarity', familiarity
+         ) END AS preference
+       FROM film_app.round_participants
+       WHERE round_id = (SELECT id FROM film_app.rounds WHERE room_id = $1)`,
+      [room.id],
+    )
+    return rows
+  }
+
+  private async completeRoundIfReady(
+    client: PoolClient,
+    roomId: string,
+    roundId: string,
+    participants: RoundEntry[],
+  ): Promise<void> {
+    const preferences = participants.filter(participant => !participant.removed).map(participant => participant.preference)
+    if (!preferences.every(preference => preference !== null)) return
+
+    const { movies, expanded } = selectMovies(preferences)
+    if (movies.length !== 10 || new Set(movies.map(movie => movie.id)).size !== 10) {
+      throw new RoomError('SERVICE_UNAVAILABLE')
+    }
+    await client.query(
+      `INSERT INTO film_app.round_movies (round_id, position, movie_id, movie)
+       SELECT $1, position::int, movie ->> 'id', movie
+       FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS selected(movie, position)`,
+      [roundId, JSON.stringify(movies)],
+    )
+    await client.query('UPDATE film_app.rounds SET expanded = $2 WHERE id = $1', [roundId, expanded])
+    await client.query(`UPDATE film_app.rooms SET stage = 'movies' WHERE id = $1`, [roomId])
+  }
+
   private async snapshot(db: Queryable, code: string, hash: string | null): Promise<RoomSnapshot> {
-    const { rows: [room] } = await db.query<SnapshotRow>(
+    const { rows: [row] } = await db.query<SnapshotRow>(
       `SELECT room.code, room.stage, room.revision,
          COALESCE(roster.participants, '[]'::json) AS participants,
          CASE WHEN viewer.id IS NOT NULL THEN json_build_object(
            'id', viewer.id, 'nickname', viewer.nickname, 'role', viewer.role
          ) END AS viewer,
-         round.id AS "roundId"
+         round.id AS "roundId",
+         CASE WHEN round_viewer.participant_id IS NOT NULL THEN json_build_object(
+           'participants', COALESCE(round_roster.participants, '[]'::json),
+           'myPreference', CASE WHEN round_viewer.removed_at IS NULL AND round_viewer.genres IS NOT NULL THEN
+             json_build_object('genres', round_viewer.genres, 'familiarity', round_viewer.familiarity)
+           END,
+           'movies', COALESCE(movie_list.movies, '[]'::jsonb),
+           'expanded', round.expanded AND round_viewer.removed_at IS NULL,
+           'viewerRemoved', round_viewer.removed_at IS NOT NULL,
+           'voting', CASE WHEN room.stage = 'movies' AND round_viewer.removed_at IS NULL THEN
+             json_build_object('nextMovieId', movie_list.next_movie_id,
+               'completed', vote_roster.completed, 'total', vote_roster.total)
+           END
+         ) END AS round,
+         ballot_list.ballots
        FROM film_app.rooms AS room
        LEFT JOIN film_app.participants AS viewer ON viewer.room_id = room.id AND viewer.token_hash = $2
        LEFT JOIN film_app.rounds AS round ON round.room_id = room.id AND viewer.id IS NOT NULL
+       LEFT JOIN film_app.round_participants AS round_viewer
+         ON round_viewer.round_id = round.id AND round_viewer.participant_id = viewer.id
        LEFT JOIN LATERAL (
          SELECT json_agg(json_build_object(
            'id', member.id, 'nickname', member.nickname, 'role', member.role
          ) ORDER BY (member.role = 'host') DESC, member.joined_at, member.id) AS participants
          FROM film_app.participants AS member
-         WHERE member.room_id = room.id AND member.nickname IS NOT NULL AND viewer.id IS NOT NULL
+         WHERE member.room_id = room.id AND member.nickname IS NOT NULL
+           AND viewer.id IS NOT NULL AND round_viewer.removed_at IS NULL
        ) AS roster ON true
+       LEFT JOIN LATERAL (
+         SELECT json_agg(json_build_object(
+           'id', member.id, 'nickname', member.nickname, 'role', member.role,
+           'submitted', entry.genres IS NOT NULL, 'removed', entry.removed_at IS NOT NULL
+         ) ORDER BY (member.role = 'host') DESC, member.joined_at, member.id) AS participants
+         FROM film_app.round_participants AS entry
+         JOIN film_app.participants AS member ON member.id = entry.participant_id
+         WHERE entry.round_id = round.id
+           AND round_viewer.participant_id IS NOT NULL AND round_viewer.removed_at IS NULL
+       ) AS round_roster ON true
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(candidate.movie ORDER BY candidate.position) AS movies,
+           (array_agg(candidate.movie_id ORDER BY candidate.position)
+             FILTER (WHERE ballot.movie_id IS NULL))[1] AS next_movie_id,
+           count(*) AS movie_count
+         FROM film_app.round_movies AS candidate
+         LEFT JOIN film_app.round_votes AS ballot
+           ON ballot.round_id = candidate.round_id AND ballot.movie_id = candidate.movie_id
+             AND ballot.participant_id = round_viewer.participant_id
+         WHERE candidate.round_id = round.id AND room.stage = 'movies'
+           AND round_viewer.participant_id IS NOT NULL AND round_viewer.removed_at IS NULL
+       ) AS movie_list ON true
+       LEFT JOIN LATERAL (
+         SELECT count(*) FILTER (WHERE vote_count = movie_list.movie_count AND vote_count > 0)::int AS completed,
+           count(*)::int AS total
+         FROM (
+           SELECT count(ballot.movie_id) AS vote_count
+           FROM film_app.round_participants AS voter
+           LEFT JOIN film_app.round_votes AS ballot
+             ON ballot.round_id = voter.round_id AND ballot.participant_id = voter.participant_id
+           WHERE voter.round_id = round.id AND voter.removed_at IS NULL AND room.stage = 'movies'
+             AND round_viewer.participant_id IS NOT NULL AND round_viewer.removed_at IS NULL
+           GROUP BY voter.participant_id
+         ) AS ballot_sizes
+       ) AS vote_roster ON true
+       LEFT JOIN LATERAL (
+         SELECT json_agg(json_build_object('name', entry.nickname, 'votes', entry.votes)
+           ORDER BY (entry.role = 'host') DESC, entry.joined_at, entry.id) AS ballots
+         FROM (
+           SELECT member.id, member.nickname, member.role, member.joined_at,
+             json_object_agg(ballot.movie_id, ballot.vote) AS votes
+           FROM film_app.round_participants AS voter
+           JOIN film_app.participants AS member ON member.id = voter.participant_id
+           JOIN film_app.round_votes AS ballot
+             ON ballot.round_id = voter.round_id AND ballot.participant_id = voter.participant_id
+           WHERE voter.round_id = round.id AND voter.removed_at IS NULL
+             AND vote_roster.total > 0 AND vote_roster.completed = vote_roster.total
+           GROUP BY member.id
+         ) AS entry
+       ) AS ballot_list ON true
        WHERE room.code = $1`,
       [code, hash],
     )
-    if (!room) throw new RoomError('ROOM_NOT_FOUND')
+    if (!row) throw new RoomError('ROOM_NOT_FOUND')
+    const { round, ballots, ...room } = row
     if (hash !== null && !room.viewer) throw new RoomError('AUTH_REQUIRED')
 
     const invite = new URL('/', this.publicOrigin)
     invite.searchParams.set('room', room.code)
-    return { ...room, inviteUrl: invite.toString() }
+    return {
+      ...room,
+      round: round && { ...round, result: ballots === null ? null : getResults(round.movies, ballots) },
+      inviteUrl: invite.toString(),
+    }
   }
 
   private async lockRoom(client: PoolClient, code: string): Promise<LockedRoom> {

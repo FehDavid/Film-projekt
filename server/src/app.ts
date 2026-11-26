@@ -3,6 +3,7 @@ import { Catch, HttpException, Logger, Module } from '@nestjs/common'
 import type { ArgumentsHost, ExceptionFilter, INestApplication } from '@nestjs/common'
 import { HttpAdapterHost, NestFactory } from '@nestjs/core'
 import type { Pool } from 'pg'
+import { MovieMetadataController, MovieMetadataStore } from './movie-metadata.js'
 import { RoomEvents } from './room-events.js'
 import { RoomError } from './room-input.js'
 import { Rooms } from './rooms.js'
@@ -41,10 +42,11 @@ export async function createApp({ pool, publicOrigin }: { pool: Pool; publicOrig
   const rooms = new Rooms(pool, origin.origin, (code, revision) => events.publish(code, revision))
 
   @Module({
-    controllers: [RoomsController],
+    controllers: [RoomsController, MovieMetadataController],
     providers: [
       { provide: Rooms, useValue: rooms },
       { provide: RoomEvents, useValue: events },
+      { provide: MovieMetadataStore, useValue: new MovieMetadataStore(pool) },
     ],
   })
   class RoomModule {}

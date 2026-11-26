@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post } from '@nestjs/common'
-import { bearerHash, readNickname, roomCode } from './room-input.js'
+import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put } from '@nestjs/common'
+import { bearerHash, readNickname, readParticipantId, readPreference, readVote, roomCode } from './room-input.js'
 import { Rooms } from './rooms.js'
 
 @Controller('api/rooms')
@@ -32,5 +32,29 @@ export class RoomsController {
   @HttpCode(200)
   start(@Param('code') code: string, @Headers('authorization') authorization?: string) {
     return this.rooms.start(roomCode(code), bearerHash(authorization))
+  }
+
+  @Put(':code/preferences')
+  submitPreference(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+    return this.rooms.submitPreference(roomCode(code), bearerHash(authorization), readPreference(body))
+  }
+
+  @Put(':code/votes/:movieId')
+  submitVote(
+    @Param('code') code: string,
+    @Param('movieId') movieId: string,
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: unknown,
+  ) {
+    return this.rooms.submitVote(roomCode(code), bearerHash(authorization), movieId, readVote(body))
+  }
+
+  @Delete(':code/round-participants/:participantId')
+  removeRoundParticipant(
+    @Param('code') code: string,
+    @Headers('authorization') authorization: string | undefined,
+    @Param('participantId') participantId: string,
+  ) {
+    return this.rooms.removeRoundParticipant(roomCode(code), bearerHash(authorization), readParticipantId(participantId))
   }
 }

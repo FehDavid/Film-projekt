@@ -11,7 +11,10 @@
     "preview": "vite preview",
     "start:server": "node --env-file-if-exists=server/.env dist-server/server/src/main.js",
     "db:migrate": "node server/scripts/migrate.mjs",
-    "test:rooms": "tsx --tsconfig server/tsconfig.json --test server/test/rooms.test.ts"
+    "movies:sync": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/sync-movies.ts",
+    "test:rooms": "tsx --tsconfig server/tsconfig.json --test server/test/rooms.test.ts",
+    "test:metadata": "tsx --tsconfig server/tsconfig.json --test server/test/movie-metadata.test.ts",
+    "test:results": "tsx --tsconfig server/tsconfig.json --test server/test/results.test.ts"
   },
   "dependencies": {
     "@fontsource/barlow-condensed": "^5.3.0",

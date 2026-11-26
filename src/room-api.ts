@@ -1,4 +1,6 @@
 import type { RoomErrorCode, RoomSnapshot } from '../shared/rooms'
+import type { Preference } from './catalog'
+import type { Vote } from './results'
 
 type StorageArea = 'localStorage' | 'sessionStorage'
 const fallbackTokens = new Map<string, string>()
@@ -55,19 +57,19 @@ function roomPath(code: string) {
 
 async function requestRoom(
   path: string,
-  method: 'GET' | 'POST' | 'PATCH',
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   token: string | null,
-  nickname?: string,
+  body?: { nickname: string } | Preference | { vote: Vote },
   signal?: AbortSignal,
 ): Promise<RoomSnapshot> {
   const headers = new Headers()
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (nickname !== undefined) headers.set('Content-Type', 'application/json')
+  if (body !== undefined) headers.set('Content-Type', 'application/json')
 
   try {
     const response = await fetch(path, {
       method, headers, signal, cache: 'no-store',
-      body: nickname === undefined ? undefined : JSON.stringify({ nickname }),
+      body: body === undefined ? undefined : JSON.stringify(body),
     })
     const data = await response.json()
     if (!response.ok) throw new RoomError(data?.code ?? 'SERVICE_UNAVAILABLE')
@@ -93,13 +95,25 @@ export async function getRoom(code: string, token: string | null, signal?: Abort
 export async function joinRoom(code: string, nickname: string) {
   const path = roomPath(code)
   const token = pendingToken('localStorage', roomKey(code))
-  return requestRoom(`${path}/join`, 'POST', token, nickname)
+  return requestRoom(`${path}/join`, 'POST', token, { nickname })
 }
 
 export async function setRoomNickname(code: string, token: string, nickname: string) {
-  return requestRoom(`${roomPath(code)}/me`, 'PATCH', token, nickname)
+  return requestRoom(`${roomPath(code)}/me`, 'PATCH', token, { nickname })
 }
 
 export async function startRoom(code: string, token: string) {
   return requestRoom(`${roomPath(code)}/start`, 'POST', token)
+}
+
+export async function submitRoomPreference(code: string, token: string, preference: Preference) {
+  return requestRoom(`${roomPath(code)}/preferences`, 'PUT', token, preference)
+}
+
+export async function submitRoomVote(code: string, token: string, movieId: string, vote: Vote) {
+  return requestRoom(`${roomPath(code)}/votes/${encodeURIComponent(movieId)}`, 'PUT', token, { vote })
+}
+
+export async function removeRoundParticipant(code: string, token: string, participantId: string) {
+  return requestRoom(`${roomPath(code)}/round-participants/${encodeURIComponent(participantId)}`, 'DELETE', token)
 }
