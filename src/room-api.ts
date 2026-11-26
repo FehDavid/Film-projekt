@@ -1,0 +1,105 @@
+import type { RoomErrorCode, RoomSnapshot } from '../shared/rooms'
+
+type StorageArea = 'localStorage' | 'sessionStorage'
+const fallbackTokens = new Map<string, string>()
+const pendingCreateKey = 'ma-nalam-film:pending-room-create'
+const roomKey = (code: string) => `ma-nalam-film:room:${code}`
+
+export class RoomError extends Error {
+  readonly code: RoomErrorCode
+
+  constructor(code: RoomErrorCode) {
+    super(code)
+    this.name = 'RoomError'
+    this.code = code
+  }
+}
+
+function getToken(area: StorageArea, key: string) {
+  try {
+    return globalThis[area].getItem(key) ?? fallbackTokens.get(key) ?? null
+  } catch {
+    return fallbackTokens.get(key) ?? null
+  }
+}
+
+function setToken(area: StorageArea, key: string, token: string | null) {
+  if (token === null) fallbackTokens.delete(key)
+  else fallbackTokens.set(key, token)
+  try {
+    if (token === null) globalThis[area].removeItem(key)
+    else globalThis[area].setItem(key, token)
+  } catch {
+    // Keep the credential for retries during this visit if storage is blocked.
+  }
+}
+
+function pendingToken(area: StorageArea, key: string) {
+  const saved = getToken(area, key)
+  if (saved) return saved
+
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const token = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  setToken(area, key, token)
+  return token
+}
+
+export function readRoomToken(code: string) {
+  return getToken('localStorage', roomKey(code))
+}
+
+function roomPath(code: string) {
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(code)) throw new RoomError('ROOM_NOT_FOUND')
+  return `/api/rooms/${code}`
+}
+
+async function requestRoom(
+  path: string,
+  method: 'GET' | 'POST' | 'PATCH',
+  token: string | null,
+  nickname?: string,
+  signal?: AbortSignal,
+): Promise<RoomSnapshot> {
+  const headers = new Headers()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (nickname !== undefined) headers.set('Content-Type', 'application/json')
+
+  try {
+    const response = await fetch(path, {
+      method, headers, signal, cache: 'no-store',
+      body: nickname === undefined ? undefined : JSON.stringify({ nickname }),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new RoomError(data?.code ?? 'SERVICE_UNAVAILABLE')
+    return data
+  } catch (error) {
+    if (error instanceof RoomError || signal?.aborted) throw error
+    throw new RoomError('SERVICE_UNAVAILABLE')
+  }
+}
+
+export async function createRoom() {
+  const token = pendingToken('sessionStorage', pendingCreateKey)
+  const room = await requestRoom('/api/rooms', 'POST', token)
+  setToken('localStorage', roomKey(room.code), token)
+  setToken('sessionStorage', pendingCreateKey, null)
+  return room
+}
+
+export async function getRoom(code: string, token: string | null, signal?: AbortSignal) {
+  return requestRoom(roomPath(code), 'GET', token, undefined, signal)
+}
+
+export async function joinRoom(code: string, nickname: string) {
+  const path = roomPath(code)
+  const token = pendingToken('localStorage', roomKey(code))
+  return requestRoom(`${path}/join`, 'POST', token, nickname)
+}
+
+export async function setRoomNickname(code: string, token: string, nickname: string) {
+  return requestRoom(`${roomPath(code)}/me`, 'PATCH', token, nickname)
+}
+
+export async function startRoom(code: string, token: string) {
+  return requestRoom(`${roomPath(code)}/start`, 'POST', token)
+}

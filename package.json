@@ -1,0 +1,40 @@
+{
+  "name": "ma-nalam-film",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:lan": "vite --mode lan",
+    "dev:server": "tsx watch --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/src/main.ts",
+    "build": "tsc --noEmit && tsc -p server/tsconfig.json && vite build",
+    "preview": "vite preview",
+    "start:server": "node --env-file-if-exists=server/.env dist-server/server/src/main.js",
+    "db:migrate": "node server/scripts/migrate.mjs",
+    "test:rooms": "tsx --tsconfig server/tsconfig.json --test server/test/rooms.test.ts"
+  },
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^5.3.0",
+    "@nestjs/common": "^11.2.12",
+    "@nestjs/core": "^11.2.12",
+    "@nestjs/platform-express": "^11.2.12",
+    "lucide-react": "^0.468.0",
+    "pg": "^8.23.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "embedded-postgres": "^19.0.0-beta.20",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.0",
+    "vite": "^6.4.0"
+  }
+}
