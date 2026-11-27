@@ -1,4 +1,4 @@
-import { selectMovies, type Familiarity, type Movie, type Preference } from './catalog'
+import { selectMovies, type Familiarity, type Movie, type MovieSelection, type Preference } from './catalog'
 import type { Vote } from './results'
 
 export type PlayMode = 'solo' | 'group'
@@ -43,8 +43,8 @@ export function saveSession(session: Session | null) {
   }
 }
 
-export function beginVoting(session: Session, offset = session.offset): Session {
+export function beginVoting(session: Session, offset = session.offset, selection?: MovieSelection): Session {
   const preference = { ...session.preference, familiarity: session.preference.familiarity ?? 'any' }
-  const { movies, expanded } = selectMovies([preference], offset)
+  const { movies, expanded } = selection ?? selectMovies([preference], offset)
   return { ...session, movies, expanded, offset, stage: 'voting', ballots: {} }
 }

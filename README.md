@@ -1,6 +1,6 @@
 # Ma nálam film
 
-Az egyéni szavazáshoz a `npm run dev` parancs elég. A valódi poszterekhez, IMDb-pontszámokhoz és a társas módhoz a helyi NestJS szerver és egy Supabase PostgreSQL-adatbázis szükséges. Társas módban minden résztvevő ugyanarról a tíz filmről szavaz a saját eszközén. Az utolsó szavazat után legfeljebb három filmet ajánlunk a szavazatok alapján.
+Az egyéni szavazás a `npm run dev` paranccsal a helyi 60 filmről is működik. A bővített katalógust, a posztereket és az IMDb-pontszámokat a NestJS szerver a Supabase PostgreSQL-adatbázisból szolgálja ki. Társas módban minden résztvevő ugyanarról a tíz filmről szavaz a saját eszközén. Az utolsó szavazat után legfeljebb három filmet ajánlunk a szavazatok alapján.
 
 ## Adatbázis beállítása
 
@@ -17,10 +17,19 @@ Az egyéni szavazáshoz a `npm run dev` parancs elég. A valódi poszterekhez, I
 5. Írd be az admin URL-t a `server/.env` fájl `MIGRATION_DATABASE_URL` mezőjébe, és az első beállításkor hagyd üresen a `DATABASE_URL` mezőt. A PostgreSQL-kapcsolatok ellenőrzik a TLS-tanúsítványt. Ha a Node nem ismeri fel a hitelesítésszolgáltatót, töltsd le a Supabase Dashboard **SSL Configuration** részében elérhető CA-tanúsítványt, és add meg a fájl útvonalát a `DATABASE_SSL_CA` mezőben.
 6. Futtasd az `npm.cmd run db:migrate` parancsot. A migráció létrehozza a sémát és a korlátozott jogosultságú `film_app_runtime` adatbázis-felhasználót, majd beírja a hozzá tartozó külön `DATABASE_URL` értéket a `server/.env` fájlba. A parancs később újrafuttatható. Az adatbázis-jelszavakat tartalmazó `server/.env` fájlt tartsd helyben.
 
-## Poszterek és IMDb-pontszámok betöltése
+## A magyar filmes katalógus betöltése
 
-1. A [TMDB alkalmazás-hitelesítésénél](https://developer.themoviedb.org/docs/authentication-application) kapott API Read Access Tokent írd a `server/.env` fájl `TMDB_ACCESS_TOKEN` mezőjébe. Az [OMDb](https://www.omdbapi.com/apikey.aspx) e-mailben küldött, aktivált kulcsa az `OMDB_API_KEY` mezőbe kerül.
-2. Futtasd az `npm.cmd run db:migrate`, majd az `npm.cmd run movies:sync` parancsot. A betöltés a meglévő katalógus filmjeit az ellenőrzött IMDb-azonosítójuk szerint párosítja, és a poszterhivatkozásokat, illetve a pontszámokat a Supabase-ben tárolja. A `movies:sync` újbóli futtatásával frissítheted az adatokat.
+1. Futtasd az `npm.cmd run db:migrate` parancsot a katalógustáblák létrehozásához.
+2. Mentsd el a Wikidata-exportot egy ideiglenes fájlba. A próbaimport kiírja a filmek számát és műfaji lefedettségét. [Wikidata adatexport](https://www.wikidata.org/wiki/Help:Data_access)
+
+   ```powershell
+   $catalogExport = Join-Path $env:TEMP "film-catalog-$(Get-Date -Format yyyyMMdd-HHmmss).json"
+   npm.cmd run movies:catalog:import -- --dry-run --output $catalogExport
+   ```
+
+3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A parancs a 60 kézzel szerkesztett filmmel együtt 2 000 címre tölti fel a katalógust, és IMDb-azonosító alapján frissíti a meglévő rekordokat.
+
+A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlban add meg `REELDB_API_KEY` néven. A katalógusimport a Wikidatát használja. A futó szerver a lezárt tízes listák hiányzó vagy elavult poszter- és IMDb-adatait kérdezi le a ReelDB-től, majd eltárolja őket a későbbi köröknek. A szavazás közben az elérhető adatokat azonnal megjeleníti. [ReelDB](https://reeldb.io/)
 
 ## Két eszközös próba helyi hálózaton
 
@@ -29,4 +38,4 @@ Az egyéni szavazáshoz a `npm run dev` parancs elég. A valódi poszterekhez, I
 3. Ugyanazon a Wi-Fi-hálózaton nyisd meg a `PUBLIC_ORIGIN` címét az egyik eszközön. Indíts társas játékot, add meg a házigazda becenevét, majd nyisd meg a meghívót a másik eszközön. A vendég a becenevével csatlakozik, a házigazda indítja a műfajválasztást. Az utolsó preferencia után mindkét eszközön megjelenik az első film. Öt szavazat után frissítve a hatodik kártya jelenik meg. Amikor mindenki befejezte, mindkét eszköz ugyanazt a legfeljebb három ajánlott filmet és a szavazatok részleteit mutatja.
 4. A helyi próbához használható a fenti HTTP-cím. Ha a böngésző HTTP-n nem tud a vágólapra írni, a meghívó mezőjéből kézzel is kimásolhatod a linket.
 
-Az automatikus szobatesztek az `npm.cmd run test:rooms`, a rangsorolási tesztek az `npm.cmd run test:results`, a filmadatok betöltésének tesztjei az `npm.cmd run test:metadata` paranccsal futnak.
+Az automatikus szobatesztek az `npm.cmd run test:rooms`, a rangsorolási tesztek az `npm.cmd run test:results`, a katalógusimport és a filmadatok tesztjei az `npm.cmd run test:catalog`, illetve `npm.cmd run test:metadata` paranccsal futnak.

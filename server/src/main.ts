@@ -16,14 +16,17 @@ async function bootstrap(): Promise<void> {
 
   try {
     await pool.query(`SELECT 1 FROM film_app.rooms CROSS JOIN film_app.round_movies
-      CROSS JOIN film_app.round_votes CROSS JOIN film_app.movie_metadata LIMIT 0`).catch(() => {
+      CROSS JOIN film_app.round_votes CROSS JOIN film_app.movie_catalog
+      CROSS JOIN film_app.solo_movie_rounds CROSS JOIN film_app.movie_metadata
+      CROSS JOIN film_app.movie_metadata_jobs CROSS JOIN film_app.reeldb_request_gate
+      CROSS JOIN film_app.reeldb_requests LIMIT 0`).catch(() => {
       throw new Error('Could not verify the room database. Check the connection and run the migrations.')
     })
     const { rows: [database] } = await pool.query<{ server_encoding: string }>('SHOW server_encoding')
     if (database.server_encoding !== 'UTF8') {
       throw new Error('The room database must use UTF-8 encoding to store movie titles and descriptions.')
     }
-    const app = await createApp({ pool, publicOrigin })
+    const app = await createApp({ pool, publicOrigin, reeldbApiKey: process.env.REELDB_API_KEY?.trim() })
     app.enableShutdownHooks()
     await app.listen(port, '127.0.0.1')
     app.getHttpServer().once('close', () => { void pool.end() })

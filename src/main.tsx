@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowLeft, Check, UserRound, X } from 'lucide-react'
 import { io } from 'socket.io-client'
 import type { MovieMetadata as ProviderMovieMetadata, MovieMetadataById } from '../shared/movie-metadata'
 import type { RoomErrorCode, RoomSnapshot, RoundSnapshot } from '../shared/rooms'
 import { genres, type Familiarity, type Genre, type Movie, type Preference } from './catalog'
+import { requestSoloRound, useRoundMetadata } from './movie-api'
 import { votes, type RankedMovieResult, type RoundResult, type Vote } from './results'
 import {
   createRoom, getRoom, joinRoom, readRoomToken, removeRoundParticipant, RoomError, setRoomNickname, startRoom,
@@ -57,7 +58,6 @@ function App() {
   })
   const [creatingRoom, setCreatingRoom] = useState(false)
   const [createError, setCreateError] = useState('')
-  const [metadata, setMetadata] = useState<MovieMetadataById>({})
   const [roomVoting, setRoomVoting] = useState(false)
   const help = useRef<HTMLDialogElement>(null)
   const voteCount = session ? Object.keys(session.ballots).length : 0
@@ -65,18 +65,6 @@ function App() {
   const voting = room ? roomVoting : session?.stage === 'voting'
 
   useEffect(() => saveSession(session), [session])
-
-  useEffect(() => {
-    const request = new AbortController()
-    fetch('/api/movies/metadata', { signal: request.signal }).then(response => {
-      if (response.ok) return response.json()
-    }).then(data => {
-      if (!request.signal.aborted && data && typeof data === 'object') setMetadata(data)
-    }).catch(() => {
-      // Keep the film cards usable when the providers are unavailable.
-    })
-    return () => request.abort()
-  }, [])
 
   useEffect(() => {
     if (room) return
@@ -131,8 +119,8 @@ function App() {
         </button>
       </div>
     </header>
-    {room ? <RoomFlow key={room.code} {...room} home={home} metadata={metadata} onVotingChange={setRoomVoting} />
-      : session ? <FilmFlow session={session} update={setSession} home={home} metadata={metadata} />
+    {room ? <RoomFlow key={room.code} {...room} home={home} onVotingChange={setRoomVoting} />
+      : session ? <FilmFlow session={session} update={setSession} home={home} />
         : <Home onStart={start} creatingRoom={creatingRoom} error={createError} />}
     <dialog ref={help} aria-labelledby="help-title">
       <div className="dialog-heading">
@@ -145,9 +133,12 @@ function App() {
       </ol>
       <section className="film-sources" aria-labelledby="film-sources-title">
         <h3 id="film-sources-title">Filmadatok forrásai</h3>
+        <p>A bővített filmkatalógus adatforrása a <a href="https://www.wikidata.org/wiki/Help:Data_access" target="_blank" rel="noreferrer">Wikidata</a>.</p>
+        <p>A poszterhivatkozásokat és az IMDb-pontszámokat a <a href="https://reeldb.io/" target="_blank" rel="noreferrer">ReelDB</a> szolgáltatja.</p>
+        <p>Egyes filmposzterek a TMDB-től származnak.</p>
         <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer"><img src="./tmdb-logo.svg" alt="The Movie Database" width="110" /></a>
         <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
-        <p>Az IMDb-értékeléseket Brian Fritz <a href="https://www.omdbapi.com/" target="_blank" rel="noreferrer">OMDb API-ja</a> biztosítja (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a>).</p>
+        <p>A korábban betöltött IMDb-pontszámok forrása Brian Fritz <a href="https://www.omdbapi.com/" target="_blank" rel="noreferrer">OMDb API-ja</a> is lehet (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a>).</p>
       </section>
     </dialog>
   </>
@@ -185,22 +176,53 @@ function Home({ onStart, creatingRoom, error }: { onStart: (mode: PlayMode) => v
 
 interface FlowProps {
   session: Session
-  update: (session: Session) => void
+  update: Dispatch<SetStateAction<Session | null>>
   home: () => void
-  metadata: MovieMetadataById
 }
 
-function FilmFlow({ session, update, home, metadata }: FlowProps) {
-  const { stage, movies, ballots, expanded, preference } = session
+function FilmFlow({ session, update, home }: FlowProps) {
+  const { stage, movies, ballots, expanded, preference, offset } = session
+  const [selecting, setSelecting] = useState(false)
+  const selectionRequest = useRef<AbortController | null>(null)
   const currentIndex = Object.keys(ballots).length
   const { familiarity } = preference
-  const back = stage === 'familiarity' ? () => update({ ...session, stage: 'genres' }) : home
   const backLabel = stage === 'familiarity' ? 'Műfajok' : 'Kezdőlap'
   const wide = stage === 'voting' || stage === 'results'
+  const metadata = useRoundMetadata(wide ? movies : undefined, offset)
+
+  useEffect(() => () => selectionRequest.current?.abort(), [])
+
+  function back() {
+    selectionRequest.current?.abort()
+    selectionRequest.current = null
+    setSelecting(false)
+    if (stage === 'familiarity') update({ ...session, stage: 'genres' })
+    else home()
+  }
+
+  async function startVoting(nextOffset: number) {
+    if (!familiarity || selectionRequest.current) return
+
+    const request = new AbortController()
+    selectionRequest.current = request
+    setSelecting(true)
+
+    try {
+      const selection = await requestSoloRound({ genres: preference.genres, familiarity }, request.signal)
+      if (!request.signal.aborted) {
+        update(current => current === session ? beginVoting(current, nextOffset, selection) : current)
+      }
+    } finally {
+      if (selectionRequest.current === request) {
+        selectionRequest.current = null
+        if (!request.signal.aborted) setSelecting(false)
+      }
+    }
+  }
 
   function submitPreference(event: FormEvent) {
     event.preventDefault()
-    if (familiarity) update(beginVoting(session))
+    void startVoting(offset)
   }
 
   function castVote(vote: Vote) {
@@ -219,7 +241,7 @@ function FilmFlow({ session, update, home, metadata }: FlowProps) {
       next={() => update({ ...session, stage: 'familiarity' })} />}
     {stage === 'familiarity' && <FamiliarityPicker selected={familiarity}
       update={familiarity => update({ ...session, preference: { ...preference, familiarity } })}
-      submit={submitPreference} submitLabel="Szavazás indítása" />}
+      submit={submitPreference} submitLabel={selecting ? 'Válogatás…' : 'Szavazás indítása'} disabled={selecting} />}
     {stage === 'voting' && movies[currentIndex] && <>
       <FlowHeader title="Szavazz a filmekre" />
       <Progress value={currentIndex + 1} total={movies.length} label="film" context="Egyéni válogatás" />
@@ -228,10 +250,12 @@ function FilmFlow({ session, update, home, metadata }: FlowProps) {
       {expanded && currentIndex === 0 && <p className="flow-alert">Kibővítettük a válogatást, hogy tíz különböző filmből választhass.</p>}
     </>}
     {stage === 'results' && <>
-      <SoloResults session={session} />
+      <SoloResults session={session} metadata={metadata} />
       <div className="flow-actions">
         <button className="button secondary" onClick={home}>Kezdőlap</button>
-        <button className="button primary" onClick={() => update(beginVoting(session, session.offset + 1))}>Új válogatás</button>
+        <button className="button primary" disabled={selecting} onClick={() => { void startVoting(offset + 1) }}>
+          {selecting ? 'Válogatás…' : 'Új válogatás'}
+        </button>
       </div>
     </>}
   </main>
@@ -313,11 +337,10 @@ interface RoomFlowProps {
   code: string
   initialSnapshot?: RoomSnapshot
   home: () => void
-  metadata: MovieMetadataById
   onVotingChange: (voting: boolean) => void
 }
 
-function RoomFlow({ code, initialSnapshot, home, metadata, onVotingChange }: RoomFlowProps) {
+function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(initialSnapshot ?? null)
   const [loadError, setLoadError] = useState('')
   const [actionError, setActionError] = useState<{ action: RoomAction; stage: RoomSnapshot['stage']; movieId?: string; message: string } | null>(null)
@@ -351,6 +374,7 @@ function RoomFlow({ code, initialSnapshot, home, metadata, onVotingChange }: Roo
     else screen = round.myPreference ? 'waiting' : preferenceStep
   }
   const votingInProgress = screen === 'movies' && typeof nextMovieId === 'string'
+  const metadata = useRoundMetadata(screen === 'movies' || screen === 'results' ? round?.movies : undefined, snapshot?.roundId ?? null)
   const visibleError = actionError && actionError.stage === stage
     && (actionError.action !== 'preference' || screen === 'familiarity')
     && (actionError.action !== 'vote' || actionError.movieId === nextMovieId) ? actionError.message : null
@@ -726,7 +750,7 @@ function SharedResultCard({ result, completed, metadata }: {
       <div className="result-film">
         <h2 id={titleId}>{movie.title}</h2>
         <MovieMetadata movie={movie} />
-        <MovieRating rating={metadata?.imdbRating} />
+        <MovieRating metadata={metadata} />
       </div>
     </div>
     <p className="result-positive"><strong>{counts.watch + counts.maybe} / {completed}</strong> néző nyitott rá.</p>
@@ -803,31 +827,37 @@ function MovieCard({ movie, metadata, collapseSynopsis = false }: {
     <div className="movie-copy">
       <h2 tabIndex={-1}>{movie.title}</h2>
       <MovieMetadata movie={movie} />
-      <MovieRating rating={metadata?.imdbRating} showMissing />
-      {collapseSynopsis ? <ResultSynopsis synopsis={movie.synopsis} /> : <p className="movie-synopsis">{movie.synopsis}</p>}
+      <MovieRating metadata={metadata} showMissing />
+      {collapseSynopsis ? <ResultSynopsis synopsis={movie.synopsis} />
+        : movie.synopsis.trim() && <p className="movie-synopsis">{movie.synopsis}</p>}
     </div>
   </article>
 }
 
 function MovieMetadata({ movie }: { movie: Movie }) {
-  return <p className="movie-meta">{movie.year} · {movie.duration} perc · {movie.genres.map(genre => genres[genre]).join(', ')}</p>
+  const details = [String(movie.year), movie.genres.map(genre => genres[genre]).join(', ')]
+  if (typeof movie.duration === 'number' && movie.duration > 0) details.splice(1, 0, `${movie.duration} perc`)
+  return <p className="movie-meta">{details.filter(Boolean).join(' · ')}</p>
 }
 
-function MovieRating({ rating, showMissing = false }: { rating?: ProviderMovieMetadata['imdbRating']; showMissing?: boolean }) {
+function MovieRating({ metadata, showMissing = false }: { metadata?: ProviderMovieMetadata; showMissing?: boolean }) {
+  const rating = metadata?.imdbRating
   if (typeof rating === 'number' && Number.isFinite(rating)) {
     return <p className="movie-rating">IMDb <strong>{ratingFormat.format(rating)}/10</strong></p>
   }
+  if (metadata?.pending) return <p className="movie-rating">IMDb-adatok betöltése…</p>
   return showMissing ? <p className="movie-rating">Nincs IMDb-adat</p> : null
 }
 
 function ResultSynopsis({ synopsis }: { synopsis: string }) {
+  if (!synopsis.trim()) return null
   return <details className="result-synopsis">
     <summary>Miről szól?</summary>
     <p>{synopsis}</p>
   </details>
 }
 
-function SoloResults({ session }: { session: Session }) {
+function SoloResults({ session, metadata }: { session: Session; metadata: MovieMetadataById }) {
   const sections = ([['watch', 'Megnéznéd'], ['maybe', 'Talán']] as const)
     .map(([vote, title]) => ({ title, movies: session.movies.filter(movie => session.ballots[movie.id] === vote) }))
   return <>
@@ -840,6 +870,7 @@ function SoloResults({ session }: { session: Session }) {
           <li key={movie.id}>
             <strong>{movie.title}</strong>
             <MovieMetadata movie={movie} />
+            <MovieRating metadata={metadata[movie.id]} />
             <ResultSynopsis synopsis={movie.synopsis} />
           </li>,
         )}</ul>

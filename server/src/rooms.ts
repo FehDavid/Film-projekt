@@ -1,10 +1,11 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomInt } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { RoomSnapshot, RoomStage, RoundSnapshot } from '../../shared/rooms.js'
-import { selectMovies } from '../../src/catalog.js'
-import type { Preference } from '../../src/catalog.js'
+import { catalog, roundSize, selectMovies } from '../../src/catalog.js'
+import type { Movie, MovieSelection, Preference } from '../../src/catalog.js'
 import { getResults } from '../../src/results.js'
 import type { Ballot, Vote } from '../../src/results.js'
+import type { MovieMetadataStore } from './movie-metadata.js'
 import { RoomError } from './room-input.js'
 
 type Queryable = Pick<Pool, 'query'>
@@ -37,7 +38,26 @@ export class Rooms {
     private readonly pool: Pool,
     private readonly publicOrigin: string,
     private readonly publishChange: (code: string, revision: number) => void,
+    private readonly metadata: Pick<MovieMetadataStore, 'enqueue' | 'wake'>,
   ) {}
+
+  async startSoloRound(requestId: string, preference: Preference): Promise<MovieSelection> {
+    const selection = await this.transaction(async client => {
+      await this.lockToken(client, `solo:${requestId}`)
+      const { rows: [previous] } = await client.query<{ selection: MovieSelection }>(
+        'SELECT selection FROM film_app.solo_movie_rounds WHERE request_id = $1', [requestId],
+      )
+      if (previous) return previous.selection
+
+      const selection = await this.selectFromCatalog(client, [preference])
+      await client.query('INSERT INTO film_app.solo_movie_rounds (request_id, selection) VALUES ($1, $2)',
+        [requestId, JSON.stringify(selection)])
+      await this.metadata.enqueue(client, selection.movies.map(movie => movie.id))
+      return selection
+    })
+    this.metadata.wake()
+    return selection
+  }
 
   async create(hash: string): Promise<RoomSnapshot> {
     return this.transaction(async (client) => {
@@ -253,18 +273,24 @@ export class Rooms {
     const preferences = participants.filter(participant => !participant.removed).map(participant => participant.preference)
     if (!preferences.every(preference => preference !== null)) return
 
-    const { movies, expanded } = selectMovies(preferences)
-    if (movies.length !== 10 || new Set(movies.map(movie => movie.id)).size !== 10) {
-      throw new RoomError('SERVICE_UNAVAILABLE')
-    }
+    const { movies, expanded } = await this.selectFromCatalog(client, preferences)
     await client.query(
       `INSERT INTO film_app.round_movies (round_id, position, movie_id, movie)
        SELECT $1, position::int, movie ->> 'id', movie
        FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS selected(movie, position)`,
       [roundId, JSON.stringify(movies)],
     )
+    await this.metadata.enqueue(client, movies.map(movie => movie.id))
     await client.query('UPDATE film_app.rounds SET expanded = $2 WHERE id = $1', [roundId, expanded])
     await client.query(`UPDATE film_app.rooms SET stage = 'movies' WHERE id = $1`, [roomId])
+  }
+
+  private async selectFromCatalog(db: Queryable, preferences: Preference[]): Promise<MovieSelection> {
+    const { rows } = await db.query<Movie>(`SELECT id, title, year, duration, genres, familiarity,
+      coalesce(synopsis, '') AS synopsis FROM film_app.movie_catalog ORDER BY id`)
+    const selection = selectMovies(preferences, randomInt(2 ** 30), rows.length >= roundSize ? rows : catalog)
+    if (selection.movies.length !== roundSize) throw new RoomError('SERVICE_UNAVAILABLE')
+    return selection
   }
 
   private async snapshot(db: Queryable, code: string, hash: string | null): Promise<RoomSnapshot> {
@@ -410,7 +436,12 @@ export class Rooms {
       }
       return { changed, snapshot: await this.snapshot(client, code, hash) }
     })
-    if (changed) this.publishChange(code, snapshot.revision)
+    if (changed) {
+      this.publishChange(code, snapshot.revision)
+      if (snapshot.stage === 'movies' && snapshot.round?.voting?.nextMovieId === snapshot.round?.movies[0]?.id) {
+        this.metadata.wake()
+      }
+    }
     return snapshot
   }
 

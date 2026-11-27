@@ -25,7 +25,7 @@ export interface Movie {
   id: string
   title: string
   year: number
-  duration: number
+  duration: number | null
   genres: Genre[]
   familiarity: Exclude<Familiarity, 'any'>
   synopsis: string
@@ -113,9 +113,14 @@ export const catalog: readonly Movie[] = (['known', 'hidden'] as const).flatMap(
   }))
 })
 
-const roundSize = 10
+export const roundSize = 10
 
-export function selectMovies(preferences: Preference[], offset = 0): { movies: Movie[]; expanded: boolean } {
+export interface MovieSelection {
+  movies: Movie[]
+  expanded: boolean
+}
+
+export function selectMovies(preferences: Preference[], offset = 0, source = catalog): MovieSelection {
   const demand = new Map<Genre, number>()
   let knownWeight = 0
   for (const preference of preferences) {
@@ -135,7 +140,7 @@ export function selectMovies(preferences: Preference[], offset = 0): { movies: M
   const coverage = new Map<Genre, number>()
   const movies: Movie[] = []
   const rotation = Number.isSafeInteger(offset) ? offset : 0
-  const available = [...catalog]
+  const available = [...source]
   let expanded = false
 
   const matchesGenre = (movie: Movie) => !demand.size || movie.genres.some((genre) => demand.has(genre))
