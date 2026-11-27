@@ -70,8 +70,8 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
       FROM (SELECT DISTINCT unnest($1::text[]) AS id) requested
       LEFT JOIN film_app.movie_catalog c ON c.id = requested.id
       LEFT JOIN film_app.movie_metadata m ON m.movie_id = requested.id AND (c.id IS NULL OR m.imdb_id = c.imdb_id)
-      LEFT JOIN film_app.movie_metadata_jobs j ON j.movie_id = requested.id AND j.attempts < $2
-      WHERE m.movie_id IS NOT NULL OR j.movie_id IS NOT NULL`, [movieIds, maxAttempts])
+      LEFT JOIN film_app.movie_metadata_jobs j ON j.movie_id = requested.id AND j.attempts < $2 AND $3::boolean
+      WHERE m.movie_id IS NOT NULL OR j.movie_id IS NOT NULL`, [movieIds, maxAttempts, Boolean(this.apiKey)])
 
     return Object.fromEntries(rows.map(({ movie_id, poster_url, imdb_rating, pending }) => [
       movie_id,

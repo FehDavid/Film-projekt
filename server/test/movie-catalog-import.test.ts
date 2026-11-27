@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { catalog } from '../../src/catalog.js'
-import { selectCatalogMovies, type WikidataBinding } from '../src/movie-catalog-import.js'
+import { catalog, roundSize, selectMovies, type Genre, type Movie } from '../../src/catalog.js'
+import { selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type WikidataBinding } from '../src/movie-catalog-import.js'
 
 function film(id: number, imdb: string, sitelinks: number, genre = 'Q130232'): WikidataBinding {
   return {
@@ -14,20 +14,50 @@ function film(id: number, imdb: string, sitelinks: number, genre = 'Q130232'): W
   }
 }
 
+test('new rounds exclude animation until a participant chooses it, including when the selection expands', () => {
+  const adventure = { genres: ['adventure' as const], familiarity: 'known' as const }
+  const liveAction = Array.from({ length: roundSize }, (_, index): Movie => ({
+    id: `live-${index}`, title: `Film ${index}`, year: 2010, duration: 100, synopsis: '',
+    genres: [index < 3 ? 'adventure' : 'drama'], familiarity: 'known',
+  }))
+  const animated = liveAction.map((movie): Movie => ({
+    ...movie, id: `animated-${movie.id}`, genres: ['adventure', 'animation'],
+  }))
+  const source = [...animated, ...liveAction]
+  const unselected = selectMovies([adventure], 0, source)
+  assert.equal(unselected.movies.length, roundSize)
+  assert.equal(unselected.expanded, true)
+  assert(unselected.movies.every(movie => !movie.genres.includes('animation')))
+
+  const selected = selectMovies([adventure, { genres: ['animation'], familiarity: 'known' }], 0, source)
+  assert(selected.movies.some(movie => movie.genres.includes('animation')))
+})
+
+test('flags independently verified animated titles in both saved and new catalog entries', () => {
+  const saved: CatalogImportMovie = {
+    id: 'tt0129167', imdbId: 'tt0129167', title: 'Szuper haver', year: 1999, duration: 86,
+    genres: ['adventure'], familiarity: 'known', synopsis: null,
+  }
+  const newFilm = film(701, 'tt19000012', 10, wikidataGenres.adventure)
+  const { movies } = selectCatalogMovies([newFilm], catalog.length + 2, 2026, [saved], new Set([saved.imdbId, 'tt19000012']))
+  assert.deepEqual(movies.find(movie => movie.id === saved.id)?.genres, ['adventure', 'animation'])
+  assert.deepEqual(movies.find(movie => movie.id === 'tt19000012')?.genres, ['adventure', 'animation'])
+})
+
 test('keeps curated movie identities and accepts each valid Hungarian IMDb title only once', () => {
   const accepted = film(101, 'tt12345678', 39)
   const imported = selectCatalogMovies([
     accepted,
     { ...accepted, genre: { value: 'http://www.wikidata.org/entity/Q157443' }, duration: { value: '92.0' } },
-    film(102, 'tt2543164', 140),
+    { ...film(102, 'tt2543164', 140), year: { value: '2016' } },
     film(103, 'nm12345678', 10),
     { ...film(104, 'tt12345679', 9), label: { value: 'Film', 'xml:lang': 'en' } },
     { ...film(105, 'tt12345680', 8), year: { value: '3000' } },
     film(106, 'tt12345681', 7, 'Q1'),
-  ], 61)
+  ], catalog.length + 1)
 
-  assert.deepEqual(imported.movies.slice(0, 60).map(({ imdbId: _imdbId, ...movie }) => movie), catalog)
-  assert.deepEqual(imported.movies[60], {
+  assert.deepEqual(imported.movies.slice(0, catalog.length).map(({ imdbId: _imdbId, ...movie }) => movie), catalog)
+  assert.deepEqual(imported.movies[catalog.length], {
     id: 'tt12345678',
     imdbId: 'tt12345678',
     title: 'Példafilm 101',
@@ -51,13 +81,109 @@ test('balances familiarity and genre coverage even when popular movies share one
     film(107, 'tt12345677', 12),
     film(108, 'tt12345678', 10),
   ]
-  const { movies } = selectCatalogMovies(candidates, 64)
-  const byId = Object.fromEntries(movies.slice(60).map(({ id, familiarity }) => [id, familiarity]))
-  assert.deepEqual(byId, {
-    tt12345671: 'known',
-    tt12345672: 'known',
-    tt12345675: 'hidden',
-    tt12345676: 'hidden',
-  })
-  assert.deepEqual(selectCatalogMovies([...candidates].reverse(), 64).movies, movies)
+  const target = catalog.length + 6
+  const { movies } = selectCatalogMovies(candidates, target)
+  const byId = Object.fromEntries(movies.slice(catalog.length).map(({ id, familiarity }) => [id, familiarity]))
+  assert.equal(byId.tt12345672, 'known')
+  assert.equal(byId.tt12345676, 'hidden')
+  assert.equal(movies.length, target)
+  assert.equal(movies.filter(({ familiarity }) => familiarity === 'known').length, 31)
+  assert.deepEqual(selectCatalogMovies([...candidates].reverse(), target).movies, movies)
+})
+
+test('excludes pre-1990 titles from the bundled fallback', () => {
+  assert.ok(catalog.some(({ id }) => id === 'groundhog-day'))
+  assert.ok(catalog.every(({ year }) => year >= 1990))
+  for (const oldTitle of ['alien', 'the-shining', 'the-thing']) {
+    assert.ok(catalog.every(({ id }) => id !== oldTitle))
+  }
+})
+
+test('accepts a 1990 premiere and rejects pre-1990 evidence even through another IMDb ID', () => {
+  const { movies, uniqueCandidates } = selectCatalogMovies([
+    { ...film(201, 'tt12345701', 70), year: { value: '1990' } },
+    { ...film(202, 'tt12345702', 60), year: { value: '1989' } },
+    film(203, 'tt12345703', 50),
+    {
+      film: { value: 'http://www.wikidata.org/entity/Q203' },
+      imdb: { value: 'tt12345704' },
+      year: { value: '1980' },
+    },
+    film(204, 'tt0078748', 100),
+    film(204, 'tt12345705', 90),
+    film(205, 'tt1273235', 40),
+    film(205, 'tt12345706', 50),
+  ], catalog.length + 4)
+
+  assert.deepEqual(movies.slice(catalog.length).map(({ id, year }) => ({ id, year })), [
+    { id: 'tt12345701', year: 1990 },
+  ])
+  assert.equal(uniqueCandidates, 1)
+})
+
+test('keeps eligible existing IDs and rejects existing titles with earlier release evidence', () => {
+  const existing = [
+    { id: 'saved-id', imdbId: 'tt12345711', title: 'Mentett film', year: 1999 },
+    { id: 'old-record', imdbId: 'tt12345712', title: 'Régi film', year: 1998 },
+    { id: 'saved-arrival', imdbId: 'tt2543164', title: 'Érkezés', year: 2016 },
+  ].map((entry): CatalogImportMovie => ({
+    ...entry, duration: 91, genres: ['thriller'], familiarity: 'known', synopsis: 'Ismertető.',
+  }))
+  const { movies } = selectCatalogMovies([
+    film(211, 'tt12345711', 70),
+    film(211, 'tt12345713', 56),
+    film(212, 'tt12345712', 62),
+    { imdb: { value: 'tt12345712' }, year: { value: '1989' } },
+    film(213, 'tt12345714', 80),
+  ], catalog.length + 2, 2025, existing)
+
+  assert.deepEqual(movies.find(({ id }) => id === 'saved-id'), existing[0])
+  assert.equal(movies.find(({ imdbId }) => imdbId === 'tt2543164')?.id, 'saved-arrival')
+  assert.ok(movies.some(({ id }) => id === 'tt12345714'))
+  assert.ok(movies.every(({ imdbId }) => !['tt12345712', 'tt12345713'].includes(imdbId)))
+})
+
+test('covers all twelve genres with a balanced mix in a 2,000-title catalog', () => {
+  const allGenres = Object.entries(wikidataGenres) as [Genre, string][]
+  const candidates = allGenres.flatMap(([genre, entity], genreIndex) =>
+    Array.from({ length: genre === 'drama' ? 1250 : 175 }, (_, index) => {
+      const id = 13000000 + genreIndex * 2000 + index
+      return film(id, `tt${id}`, genre === 'drama' ? 1300 - index : 200 - index, entity)
+    }),
+  )
+  const existing = Array.from({ length: 100 }, (_, index): CatalogImportMovie => ({
+    id: `saved-${index}`, imdbId: `tt${15000000 + index}`, title: `Mentett film ${index}`, year: 2005,
+    duration: null, genres: ['drama'], familiarity: 'known', synopsis: null,
+  }))
+  const { movies } = selectCatalogMovies(candidates, 2000, 2025, existing)
+
+  assert.ok(movies.some(({ id }) => id === 'saved-99'))
+  assert.equal(movies.length, 2000)
+  assert.equal(movies.filter(({ familiarity }) => familiarity === 'known').length, 1000)
+  for (const [genre] of allGenres) {
+    const matches = movies.filter(({ genres }) => genres.includes(genre))
+    assert.ok(matches.length >= 150, `${genre} has only ${matches.length} films`)
+    assert.ok(matches.some(({ familiarity }) => familiarity === 'known'), `${genre} has no known films`)
+    assert.ok(matches.some(({ familiarity }) => familiarity === 'hidden'), `${genre} has no hidden films`)
+  }
+})
+
+test('prefers a crossover that meets two genre floors with the final catalog slot', () => {
+  const bundled = selectCatalogMovies([], 2000).movies
+  const horrorGap = 149 - bundled.filter(movie => movie.genres.includes('horror')).length
+  const comedyGap = 149 - bundled.filter(movie => movie.genres.includes('comedy')).length
+  const otherGenres = (Object.keys(wikidataGenres) as Genre[]).filter(genre => genre !== 'horror' && genre !== 'comedy')
+  const existing = Array.from({ length: 1999 - bundled.length }, (_, index): CatalogImportMovie => ({
+    id: `retained-${index}`, imdbId: `tt${77000000 + index}`, title: `Film ${index}`, year: 2001,
+    duration: null, synopsis: null, familiarity: index % 2 ? 'known' : 'hidden',
+    genres: [...otherGenres, ...(index < horrorGap ? ['horror' as const] : []), ...(index < comedyGap ? ['comedy' as const] : [])],
+  }))
+  const { movies } = selectCatalogMovies([
+    film(500, 'tt77009991', 100, wikidataGenres.horror),
+    film(501, 'tt77009992', 80, wikidataGenres.comedy),
+    film(502, 'tt77009993', 30, wikidataGenres.horror),
+    film(502, 'tt77009993', 30, wikidataGenres.comedy),
+  ], 2000, 2025, existing)
+
+  assert.equal(movies.at(-1)?.imdbId, 'tt77009993')
 })

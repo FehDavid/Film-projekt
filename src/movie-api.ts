@@ -99,7 +99,7 @@ export function useRoundMetadata(movies: readonly Movie[] | undefined, roundKey:
     async function load(requestedIds: string[], previous: MovieMetadataById, failures = 0) {
       const incoming = await fetchMetadata(requestedIds, signal).catch(() => undefined)
       if (signal.aborted) return
-      if (!incoming && failures + 1 < maxMetadataFailures && requestedIds.some(id => previous[id]?.pending)) {
+      if (!incoming && failures + 1 < maxMetadataFailures) {
         timer = setTimeout(() => { void load(requestedIds, previous, failures + 1) }, metadataPollDelay)
         return
       }

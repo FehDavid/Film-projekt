@@ -1,6 +1,6 @@
 # Ma nálam film
 
-Az egyéni szavazás a `npm run dev` paranccsal a helyi 60 filmről is működik. A bővített katalógust, a posztereket és az IMDb-pontszámokat a NestJS szerver a Supabase PostgreSQL-adatbázisból szolgálja ki. Társas módban minden résztvevő ugyanarról a tíz filmről szavaz a saját eszközén. Az utolsó szavazat után legfeljebb három filmet ajánlunk a szavazatok alapján.
+Az egyéni szavazás a `npm run dev` paranccsal a helyi tartalék katalógusról is működik. A bővített katalógust, a posztereket és az IMDb-pontszámokat a NestJS szerver a Supabase PostgreSQL-adatbázisból szolgálja ki. Társas módban minden résztvevő ugyanarról a tíz filmről szavaz a saját eszközén. Az utolsó szavazat után legfeljebb három filmet ajánlunk a szavazatok alapján.
 
 ## Adatbázis beállítása
 
@@ -20,14 +20,16 @@ Az egyéni szavazás a `npm run dev` paranccsal a helyi 60 filmről is működik
 ## A magyar filmes katalógus betöltése
 
 1. Futtasd az `npm.cmd run db:migrate` parancsot a katalógustáblák létrehozásához.
-2. Mentsd el a Wikidata-exportot egy ideiglenes fájlba. A próbaimport kiírja a filmek számát és műfaji lefedettségét. [Wikidata adatexport](https://www.wikidata.org/wiki/Help:Data_access)
+2. Mentsd el a Wikidata-exportot egy ideiglenes fájlba. A próbaimport olvasási joggal összeveti az exportot a jelenlegi katalógussal, majd kiírja a hozzáadandó és törlendő filmeket, illetve a műfaji lefedettséget. [Wikidata adatexport](https://www.wikidata.org/wiki/Help:Data_access)
 
    ```powershell
    $catalogExport = Join-Path $env:TEMP "film-catalog-$(Get-Date -Format yyyyMMdd-HHmmss).json"
    npm.cmd run movies:catalog:import -- --dry-run --output $catalogExport
    ```
 
-3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A parancs a 60 kézzel szerkesztett filmmel együtt 2 000 címre tölti fel a katalógust, és IMDb-azonosító alapján frissíti a meglévő rekordokat.
+3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A frissítés 2 000 egyedi IMDb-azonosítót, műfajonként legalább 150 filmet és mindkét ismertségi csoportot ellenőrzi. A megtartott filmek azonosítói megmaradnak. A cserék egyetlen tranzakcióban kerülnek a katalógusba.
+
+Az új körök az 1990-től megjelent filmek közül válogatnak. A korhatár önmagában nem kizáró ok. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek IMDb-azonosítói és forrásai a `shared/catalog-exclusions.ts` fájlban szerepelnek.
 
 A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlban add meg `REELDB_API_KEY` néven. A katalógusimport a Wikidatát használja. A futó szerver a lezárt tízes listák hiányzó vagy elavult poszter- és IMDb-adatait kérdezi le a ReelDB-től, majd eltárolja őket a későbbi köröknek. A szavazás közben az elérhető adatokat azonnal megjeleníti. [ReelDB](https://reeldb.io/)
 

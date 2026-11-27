@@ -1,5 +1,9 @@
-import { catalog, genres, type Genre, type Movie } from '../../src/catalog.js'
+import { catalogExclusions } from '../../shared/catalog-exclusions.js'
+import { firstCatalogYear, isCatalogMovieEligible, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
+import { bundledCatalog, genres, type Genre, type Movie } from '../../src/catalog.js'
 import { catalogMovieIds } from './movie-imdb-ids.js'
+
+export { firstCatalogYear } from '../../shared/movie-catalog-policy.js'
 
 export const wikidataGenres = {
   horror: 'Q200092',
@@ -45,11 +49,19 @@ type Candidate = Omit<CatalogImportMovie, 'id' | 'familiarity' | 'synopsis'> & {
 }
 
 const genreKeys = Object.keys(genres) as Genre[]
+export function catalogCoverage(movies: readonly CatalogImportMovie[]) {
+  return genreKeys.map(genre => {
+    const matching = movies.filter(movie => movie.genres.includes(genre))
+    const known = matching.filter(movie => movie.familiarity === 'known').length
+    return { genre, total: matching.length, known, hidden: matching.length - known }
+  })
+}
+
 const genreByWikidataId = new Map(genreKeys.map((genre) => [wikidataGenres[genre], genre]))
 const entityUri = /^https?:\/\/www\.wikidata\.org\/entity\/(Q[1-9]\d*)$/
 const imdbPattern = /^tt\d{7,62}$/
 const filmDisambiguator = /\s+\((?:film,\s*\d{4}|[^()]*film)\)$/iu
-export const firstCatalogYear = 1888
+const familiarities = ['known', 'hidden'] as const
 
 function integer(binding: SparqlValue | undefined, minimum: number, maximum: number): number | null {
   const value = binding?.value
@@ -63,18 +75,69 @@ function readText(binding: SparqlValue | undefined, language?: 'hu'): string | u
   return typeof binding?.value === 'string' ? binding.value : undefined
 }
 
+function readImdbId(binding: WikidataBinding): string | undefined {
+  const id = readText(binding.imdb)
+  return id && imdbPattern.test(id) ? id : undefined
+}
+
+function rememberYear(years: Map<string, number>, id: string, year: number): void {
+  years.set(id, Math.min(year, years.get(id) ?? year))
+}
+
+function readReleaseEvidence(bindings: WikidataBinding[], stored: readonly CatalogImportMovie[]) {
+  const observedYears = new Map<string, number>()
+  const imdbIdsByEntity = new Map<string, Set<string>>()
+  const entitiesByImdbId = new Map<string, Set<string>>()
+  for (const { imdbId, year } of stored) {
+    if (Number.isSafeInteger(year)) rememberYear(observedYears, imdbId, year)
+  }
+  for (const binding of bindings) {
+    if (!binding || typeof binding !== 'object') continue
+    const entityId = readText(binding.film)?.match(entityUri)?.[1]
+    const imdbId = readImdbId(binding)
+    const year = integer(binding.year, 1, Number.MAX_SAFE_INTEGER)
+    if (year !== null) {
+      if (entityId) rememberYear(observedYears, entityId, year)
+      if (imdbId) rememberYear(observedYears, imdbId, year)
+    }
+    if (!entityId || !imdbId) continue
+    const imdbIds = imdbIdsByEntity.get(entityId) ?? new Set<string>()
+    imdbIds.add(imdbId)
+    imdbIdsByEntity.set(entityId, imdbIds)
+    const entities = entitiesByImdbId.get(imdbId) ?? new Set<string>()
+    entities.add(entityId)
+    entitiesByImdbId.set(imdbId, entities)
+  }
+
+  const earliestYears = new Map(observedYears)
+  const excludedIds = new Set(Object.keys(catalogExclusions))
+  for (const [entityId, imdbIds] of imdbIdsByEntity) {
+    let year = observedYears.get(entityId) ?? Infinity
+    let excluded = false
+    for (const imdbId of imdbIds) {
+      year = Math.min(year, observedYears.get(imdbId) ?? Infinity)
+      excluded ||= Object.hasOwn(catalogExclusions, imdbId)
+    }
+    for (const imdbId of imdbIds) {
+      if (Number.isFinite(year)) rememberYear(earliestYears, imdbId, year)
+      if (excluded) excludedIds.add(imdbId)
+    }
+  }
+  return { earliestYears, excludedIds, entitiesByImdbId }
+}
+
 function readCandidate(binding: WikidataBinding, lastYear: number): Candidate | null {
   if (!binding || typeof binding !== 'object') return null
   const entityId = readText(binding.film)?.match(entityUri)?.[1]
   const genreId = readText(binding.genre)?.match(entityUri)?.[1]
   const genre = genreId && genreByWikidataId.get(genreId)
-  const imdbId = readText(binding.imdb)
+  const imdbId = readImdbId(binding)
   const localizedTitle = readText(binding.localizedTitle, 'hu')?.trim()
   const label = readText(binding.label, 'hu')?.trim().replace(filmDisambiguator, '')
   const title = localizedTitle || label
   const year = integer(binding.year, firstCatalogYear, lastYear)
   const sitelinks = integer(binding.sitelinks, 0, Number.MAX_SAFE_INTEGER)
-  if (!entityId || !genre || !imdbId || !imdbPattern.test(imdbId) || !title || title.includes('\0')
+  if (!entityId || !genre || !imdbId || !title || title.includes('\0')
     || /^Q\d+$/.test(title) || year === null || sitelinks === null) return null
   return {
     entityId,
@@ -95,12 +158,10 @@ function candidateOrder(first: Candidate, second: Candidate): number {
     || first.title.localeCompare(second.title, 'hu')
 }
 
-function mergeCandidates(rows: Candidate[], curatedIds: ReadonlySet<string>): Candidate[] {
-  const curatedEntities = new Set(rows.filter(({ imdbId }) => curatedIds.has(imdbId)).map(({ entityId }) => entityId))
+function mergeCandidates(rows: Candidate[]): Candidate[] {
   const byImdb = new Map<string, Candidate>()
   const byEntity = new Map<string, Candidate>()
   for (const candidate of rows.sort(candidateOrder)) {
-    if (curatedIds.has(candidate.imdbId) || curatedEntities.has(candidate.entityId)) continue
     const sameImdb = byImdb.get(candidate.imdbId)
     if (sameImdb && sameImdb.entityId !== candidate.entityId) continue
     const existing = byEntity.get(candidate.entityId)
@@ -148,22 +209,64 @@ function classifyCandidates(candidates: Candidate[]) {
   return { known: known.sort(candidateOrder), hidden: hidden.sort(candidateOrder) }
 }
 
-function takeAcrossGenres(pool: Candidate[], count: number, familiarity: Movie['familiarity']) {
+function fillAcrossGenres(pools: Record<Movie['familiarity'], Candidate[]>, movies: CatalogImportMovie[], target: number): void {
   const selected = new Set<Candidate>()
-  const covered = new Map<Genre, number>()
-  const queues = genreKeys.map((genre) => pool.filter((movie) => movie.genres.includes(genre)).values())
-  const movies: CatalogImportMovie[] = []
-  while (movies.length < count) {
-    const priorities = genreKeys.map((genre, index) => ({ genre, index }))
-      .sort((first, second) => (covered.get(first.genre) ?? 0) - (covered.get(second.genre) ?? 0))
+  const covered = new Map(genreKeys.map((genre) => [genre, { known: 0, hidden: 0 }]))
+  const totals = { known: 0, hidden: 0 }
+  const genreFloor = Math.min(minimumGenreCoverage, Math.floor(target / genreKeys.length))
+  const queues = genreKeys.flatMap((genre) => familiarities.map((familiarity) => ({
+    genre, familiarity, candidates: pools[familiarity].filter((movie) => movie.genres.includes(genre)).values(),
+  })))
+
+  function countMovie({ familiarity, genres: movieGenres }: CatalogImportMovie): void {
+    totals[familiarity]++
+    for (const genre of movieGenres) covered.get(genre)![familiarity]++
+  }
+
+  function addMovie(candidate: Candidate, familiarity: Movie['familiarity']): void {
+    selected.add(candidate)
+    const { imdbId, title, year, duration, genres: movieGenres } = candidate
+    const movie = { id: imdbId, imdbId, title, year, duration, genres: movieGenres, familiarity, synopsis: null }
+    movies.push(movie)
+    countMovie(movie)
+  }
+
+  movies.forEach(countMovie)
+  while (movies.length < target) {
+    const preferred = totals.known <= totals.hidden ? 'known' : 'hidden'
+    const uncovered = new Set(genreKeys.filter(genre => {
+      const coverage = covered.get(genre)!
+      return coverage.known + coverage.hidden < genreFloor
+    }))
+    if (uncovered.size > 1) {
+      let crossover: { candidate: Candidate; familiarity: Movie['familiarity']; coverage: number } | undefined
+      for (const familiarity of [preferred, preferred === 'known' ? 'hidden' : 'known'] as const) {
+        for (const candidate of pools[familiarity]) {
+          if (candidate.genres.length < 2 || selected.has(candidate)) continue
+          const coverage = candidate.genres.filter(genre => uncovered.has(genre)).length
+          if (coverage > (crossover?.coverage ?? 1)) crossover = { candidate, familiarity, coverage }
+        }
+      }
+      if (crossover) {
+        addMovie(crossover.candidate, crossover.familiarity)
+        continue
+      }
+    }
+    const priorities = queues.map((queue) => {
+      const coverage = covered.get(queue.genre)!
+      return { ...queue, total: coverage.known + coverage.hidden, count: coverage[queue.familiarity] }
+    }).sort((first, second) =>
+      Number(first.count > 0) - Number(second.count > 0)
+      || Number(first.total >= genreFloor) - Number(second.total >= genreFloor)
+      || Number(first.familiarity !== preferred) - Number(second.familiarity !== preferred)
+      || first.total - second.total
+      || first.count - second.count,
+    )
     let added = false
-    for (const { index } of priorities) {
-      for (const candidate of queues[index]) {
+    for (const { candidates, familiarity } of priorities) {
+      for (const candidate of candidates) {
         if (selected.has(candidate)) continue
-        selected.add(candidate)
-        for (const genre of candidate.genres) covered.set(genre, (covered.get(genre) ?? 0) + 1)
-        const { imdbId, title, year, duration, genres: movieGenres } = candidate
-        movies.push({ id: imdbId, imdbId, title, year, duration, genres: movieGenres, familiarity, synopsis: null })
+        addMovie(candidate, familiarity)
         added = true
         break
       }
@@ -171,34 +274,56 @@ function takeAcrossGenres(pool: Candidate[], count: number, familiarity: Movie['
     }
     if (!added) break
   }
-  return movies
 }
 
 export function selectCatalogMovies(
   bindings: WikidataBinding[],
   target: number,
   lastYear = new Date().getUTCFullYear(),
+  existing: readonly CatalogImportMovie[] = [],
+  animatedImdbIds: ReadonlySet<string> = new Set(),
 ) {
-  const imdbById = new Map(catalogMovieIds())
-  const curated = catalog.map((movie): CatalogImportMovie => {
+  const imdbById = new Map(catalogMovieIds(bundledCatalog))
+  const bundled = bundledCatalog.map((movie): CatalogImportMovie => {
     const imdbId = imdbById.get(movie.id)
-    if (!imdbId || !imdbPattern.test(imdbId)) throw new Error(`Invalid curated IMDb ID for ${movie.id}.`)
+    if (!imdbId || !imdbPattern.test(imdbId)) throw new Error(`Invalid bundled IMDb ID for ${movie.id}.`)
     return { ...movie, imdbId }
   })
-  const curatedIds = new Set(curated.map(({ imdbId }) => imdbId))
-  if (curatedIds.size !== curated.length) throw new Error('The curated catalog contains duplicate IMDb IDs.')
+  const stored = [...existing, ...bundled]
+  const { earliestYears, excludedIds, entitiesByImdbId } = readReleaseEvidence(bindings, stored)
+  const movieIds = new Set<string>()
+  const imdbIds = new Set<string>()
+  const entityIds = new Set<string>()
+  const movies: CatalogImportMovie[] = []
+
+  function isEligible(imdbId: string, year: number): boolean {
+    return isCatalogMovieEligible(year, imdbId) && year <= lastYear && !excludedIds.has(imdbId)
+  }
+
+  function tagAnimation(movieGenres: Genre[], imdbId: string): Genre[] {
+    return animatedImdbIds.has(imdbId) && !movieGenres.includes('animation') ? [...movieGenres, 'animation'] : movieGenres
+  }
+
+  for (const movie of stored) {
+    const { id, imdbId } = movie
+    const year = earliestYears.get(imdbId) ?? movie.year
+    const entities = [...(entitiesByImdbId.get(imdbId) ?? [])]
+    if (!isEligible(imdbId, year) || movieIds.has(id) || imdbIds.has(imdbId)) continue
+    movieIds.add(id)
+    imdbIds.add(imdbId)
+    for (const entity of entities) entityIds.add(entity)
+    movies.push({ ...movie, year, genres: tagAnimation(movie.genres, imdbId) })
+  }
+
   const candidates = mergeCandidates(bindings.flatMap((binding) => {
     const candidate = readCandidate(binding, lastYear)
-    return candidate ? [candidate] : []
-  }), curatedIds)
-  const needed = Math.max(0, target - curated.length)
-  const classified = classifyCandidates(candidates)
-  const knownCount = Math.ceil(needed / 2)
-  const hiddenCount = needed - knownCount
-  const known = takeAcrossGenres(classified.known, knownCount, 'known')
-  const hidden = takeAcrossGenres(classified.hidden, hiddenCount, 'hidden')
-  return {
-    movies: [...curated, ...known, ...hidden],
-    uniqueCandidates: candidates.length,
-  }
+    if (!candidate || imdbIds.has(candidate.imdbId) || movieIds.has(candidate.imdbId) || entityIds.has(candidate.entityId)) return []
+    const year = earliestYears.get(candidate.imdbId) ?? candidate.year
+    return isEligible(candidate.imdbId, year)
+      ? [{ ...candidate, year, genres: tagAnimation(candidate.genres, candidate.imdbId) }]
+      : []
+  }))
+
+  fillAcrossGenres(classifyCandidates(candidates), movies, target)
+  return { movies, uniqueCandidates: candidates.length }
 }

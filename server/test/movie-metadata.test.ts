@@ -158,7 +158,7 @@ test('queues only the selected missing and stale catalog titles and deduplicates
     store.enqueue(runtime, ['arrival', 'inception', 'the-matrix', 'unknown']),
     store.enqueue(runtime, ['arrival', 'the-matrix']),
   ])
-  assert.deepEqual(await requestMetadata(), {
+  assert.deepEqual(await store.list(['arrival', 'inception', 'the-matrix']), {
     arrival: { posterUrl: 'https://image.tmdb.org/t/p/w500/old.jpg', imdbRating: 7.8, pending: true },
     inception: { posterUrl: null, imdbRating: 8.8 },
     'the-matrix': { posterUrl: null, imdbRating: null, pending: true },
@@ -201,7 +201,7 @@ test('honors Retry-After across workers while serving pending and cached values'
     })
     await second.enqueue(runtime, ['inception'])
     second.onModuleInit()
-    assert.deepEqual(await requestMetadata(), {
+    assert.deepEqual(await second.list(['arrival', 'inception']), {
       arrival: { posterUrl: null, imdbRating: null, pending: true },
       inception: { posterUrl: null, imdbRating: null, pending: true },
     })
@@ -223,7 +223,7 @@ test('resumes an expired lease after restart and releases it after a successful 
     SET lease_token = gen_random_uuid(), leased_until = now() + interval '1 minute'`)
   store.onModuleInit()
   try {
-    assert.deepEqual(await requestMetadata(['arrival']), {
+    assert.deepEqual(await store.list(['arrival']), {
       arrival: { posterUrl: null, imdbRating: null, pending: true },
     })
     assert.equal((await owner.query('SELECT * FROM film_app.reeldb_requests')).rowCount, 0)
@@ -247,7 +247,7 @@ test('bounds request retries while preserving cached values during provider outa
   try {
     for (const attempt of [1, 2, 3]) {
       await eventually(async () => (await owner.query('SELECT attempts FROM film_app.movie_metadata_jobs')).rows[0]?.attempts === attempt)
-      assert.deepEqual(await requestMetadata(['arrival']), {
+      assert.deepEqual(await store.list(['arrival']), {
         arrival: { posterUrl: null, imdbRating: 7.9, ...(attempt < 3 ? { pending: true } : {}) },
       })
       if (attempt < 3) {
@@ -260,7 +260,7 @@ test('bounds request retries while preserving cached values during provider outa
     assert.equal((await owner.query('SELECT * FROM film_app.reeldb_requests')).rowCount, 3)
     await owner.query('UPDATE film_app.movie_metadata_jobs SET available_at = now()')
     await store.enqueue(runtime, ['arrival'])
-    assert.deepEqual(await requestMetadata(['arrival']), {
+    assert.deepEqual(await store.list(['arrival']), {
       arrival: { posterUrl: null, imdbRating: 7.9, pending: true },
     })
   } finally {
@@ -287,7 +287,7 @@ for (const { limit, age, expiredAge } of [
     second.onModuleInit()
     try {
       await eventually(async () => (await requestMetadata(['arrival'])).arrival?.imdbRating === 7.9)
-      assert.deepEqual(await requestMetadata(['inception']), {
+      assert.deepEqual(await first.list(['inception']), {
         inception: { posterUrl: null, imdbRating: null, pending: true },
       })
       assert.equal((await owner.query('SELECT count(*)::int AS count FROM film_app.reeldb_requests')).rows[0].count, limit)

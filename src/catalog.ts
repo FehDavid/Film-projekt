@@ -1,3 +1,5 @@
+import { bundledMovieImdbId, isCatalogMovieEligible } from '../shared/movie-catalog-policy.js'
+
 export const genres = {
   horror: 'Horror',
   comedy: 'Vígjáték',
@@ -106,11 +108,16 @@ const hidden: CatalogEntry[] = [
   ['blackfish', 'Blackfish', 2013, 83, ['documentary'], 'Egy fogságban tartott kardszárnyú delfin történetén keresztül idomárok és kutatók beszélnek a tengeri állatbemutatók világáról.'],
 ]
 
-export const catalog: readonly Movie[] = (['known', 'hidden'] as const).flatMap((familiarity) => {
+export const bundledCatalog: readonly Movie[] = (['known', 'hidden'] as const).flatMap((familiarity) => {
   const entries = familiarity === 'known' ? known : hidden
   return entries.map(([id, title, year, duration, genres, synopsis]) => ({
     id, title, year, duration, genres, familiarity, synopsis,
   }))
+})
+
+export const catalog = bundledCatalog.filter(({ id, year }) => {
+  const imdbId = bundledMovieImdbId(id)
+  return imdbId !== undefined && isCatalogMovieEligible(year, imdbId)
 })
 
 export const roundSize = 10
@@ -140,7 +147,7 @@ export function selectMovies(preferences: Preference[], offset = 0, source = cat
   const coverage = new Map<Genre, number>()
   const movies: Movie[] = []
   const rotation = Number.isSafeInteger(offset) ? offset : 0
-  const available = [...source]
+  const available = demand.has('animation') ? [...source] : source.filter(movie => !movie.genres.includes('animation'))
   let expanded = false
 
   const matchesGenre = (movie: Movie) => !demand.size || movie.genres.some((genre) => demand.has(genre))

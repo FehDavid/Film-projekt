@@ -1,7 +1,9 @@
 import { randomBytes, randomInt } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { catalogExclusions } from '../../shared/catalog-exclusions.js'
+import { firstCatalogYear } from '../../shared/movie-catalog-policy.js'
 import type { RoomSnapshot, RoomStage, RoundSnapshot } from '../../shared/rooms.js'
-import { catalog, roundSize, selectMovies } from '../../src/catalog.js'
+import { roundSize, selectMovies } from '../../src/catalog.js'
 import type { Movie, MovieSelection, Preference } from '../../src/catalog.js'
 import { getResults } from '../../src/results.js'
 import type { Ballot, Vote } from '../../src/results.js'
@@ -287,8 +289,12 @@ export class Rooms {
 
   private async selectFromCatalog(db: Queryable, preferences: Preference[]): Promise<MovieSelection> {
     const { rows } = await db.query<Movie>(`SELECT id, title, year, duration, genres, familiarity,
-      coalesce(synopsis, '') AS synopsis FROM film_app.movie_catalog ORDER BY id`)
-    const selection = selectMovies(preferences, randomInt(2 ** 30), rows.length >= roundSize ? rows : catalog)
+      coalesce(synopsis, '') AS synopsis FROM film_app.movie_catalog
+      WHERE year >= $1 AND NOT (imdb_id = ANY($2::text[])) ORDER BY id`, [firstCatalogYear, Object.keys(catalogExclusions)])
+    const offset = randomInt(2 ** 30)
+    const fromDatabase = selectMovies(preferences, offset, rows)
+    if (fromDatabase.movies.length === roundSize) return fromDatabase
+    const selection = selectMovies(preferences, offset)
     if (selection.movies.length !== roundSize) throw new RoomError('SERVICE_UNAVAILABLE')
     return selection
   }

@@ -187,6 +187,43 @@ test('keeps the runtime database role from changing the schema', async () => {
   await assert.rejects(pool!.query('CREATE TABLE film_app.unexpected (id int)'), { code: '42501' })
 })
 
+test('refreshes the catalog atomically while keeping frozen rounds and cached metadata', async () => {
+  const { applyMovieCatalog, readMovieCatalog } = await import('../src/movie-catalog-refresh.js')
+  const { genres } = await import('../../src/catalog.js')
+  const owner = new Pool({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
+  const requestId = randomUUID()
+  try {
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
+      VALUES ('refresh-old', 'tt99999001', 'Old Story', 1989, $1, 'known'),
+        ('refresh-keep', 'tt99999002', 'First Release', 1990, $1, 'known')`, [Object.keys(genres)])
+    await owner.query(`INSERT INTO film_app.movie_metadata_jobs (movie_id) VALUES ('refresh-old');
+      INSERT INTO film_app.movie_metadata (movie_id, imdb_id, imdb_rating) VALUES ('refresh-old', 'tt99999001', 8.2)`)
+    const before = await readMovieCatalog(owner)
+    const old = before.find(movie => movie.id === 'refresh-old')!
+    const keep = before.find(movie => movie.id === 'refresh-keep')!
+    const frozen = { movies: [old], expanded: false }
+    await owner.query('INSERT INTO film_app.solo_movie_rounds (request_id, selection) VALUES ($1, $2)', [requestId, frozen])
+    const replacement = { ...keep, id: 'refresh-new', imdbId: 'tt99999003', title: 'Replacement', year: 2024, familiarity: 'hidden' as const }
+    await assert.rejects(applyMovieCatalog(owner, before, []), /exactly 2000/i)
+    await assert.rejects(applyMovieCatalog(owner, before, [keep, { ...replacement, id: keep.id }], 2, 2), /duplicate/i)
+    await assert.rejects(applyMovieCatalog(owner, before, [keep, { ...replacement, genres: ['horror'] }], 2, 2), /coverage/i)
+    assert.deepEqual(await readMovieCatalog(owner), before)
+    await assert.rejects(applyMovieCatalog(owner, [], [keep, replacement], 2, 2), /changed/i)
+    assert.deepEqual(await readMovieCatalog(owner), before)
+    await applyMovieCatalog(owner, before, [keep, replacement], 2, 2)
+    const after = await readMovieCatalog(owner)
+    assert.deepEqual(after, [keep, replacement])
+    await applyMovieCatalog(owner, after, [keep, replacement], 2, 2)
+    assert.deepEqual((await owner.query('SELECT selection FROM film_app.solo_movie_rounds WHERE request_id = $1', [requestId])).rows[0].selection, frozen)
+    assert.equal((await owner.query("SELECT imdb_rating FROM film_app.movie_metadata WHERE movie_id = 'refresh-old'")).rowCount, 1)
+    assert.equal((await owner.query("SELECT * FROM film_app.movie_metadata_jobs WHERE movie_id = 'refresh-old'")).rowCount, 0)
+  } finally {
+    await owner.query('DELETE FROM film_app.solo_movie_rounds WHERE request_id = $1', [requestId])
+    await owner.query("DELETE FROM film_app.movie_metadata WHERE movie_id = 'refresh-old'; DELETE FROM film_app.movie_catalog WHERE id LIKE 'refresh-%'")
+    await owner.end()
+  }
+})
+
 test('starts a solo round from the database catalog and reuses the list on retry', async () => {
   const start = (body: object) => fetch(`${baseUrl}/api/movies/solo-rounds`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -200,6 +237,9 @@ test('starts a solo round from the database catalog and reuses the list on retry
     await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
       SELECT 'catalog-test-' || n, 'tt900000' || n, 'Tesztfilm ' || n, 2020,
         ARRAY['crime','scifi','romance']::text[], 'known' FROM generate_series(1,10) AS n`)
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
+      VALUES ('refresh-old', 'tt99999001', 'Old Story', 1989, ARRAY['crime','scifi','romance'], 'known'),
+        ('refresh-banned', 'tt1273235', 'Szerb film', 2010, ARRAY['crime','scifi','romance'], 'known')`)
     const responses = await Promise.all([start({ requestId, preference }), start({ requestId, preference })])
     assert(responses.every(response => response.ok))
     const [first, repeated] = await Promise.all(responses.map(response => response.json()))
@@ -208,7 +248,28 @@ test('starts a solo round from the database catalog and reuses the list on retry
     assert.equal(new Set(first.movies.map((movie: { id: string }) => movie.id)).size, 10)
     assert(first.movies.every((movie: { id: string; duration: number | null }) => movie.id.startsWith('catalog-test-') && movie.duration === null))
   } finally {
-    await owner.query(`DELETE FROM film_app.movie_catalog WHERE id LIKE 'catalog-test-%'`).catch(() => {})
+    await owner.query(`DELETE FROM film_app.movie_catalog WHERE id LIKE 'catalog-test-%' OR id LIKE 'refresh-%'`).catch(() => {})
+    await owner.end()
+  }
+})
+
+test('uses the bundled fallback when the database has too few titles outside animation', async () => {
+  const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
+  await owner.connect()
+  try {
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
+      SELECT 'animation-test-' || n, 'tt990001' || n, 'Film ' || n, 2020,
+        ARRAY['adventure','animation']::text[], 'known' FROM generate_series(1,10) AS n`)
+    const response = await fetch(`${baseUrl}/api/movies/solo-rounds`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: randomUUID(), preference: { genres: ['adventure'], familiarity: 'any' } }),
+    })
+    assert.equal(response.status, 200)
+    const { movies } = await response.json()
+    assert.equal(movies.length, 10)
+    assert(movies.every((movie: { genres: string[] }) => !movie.genres.includes('animation')))
+  } finally {
+    await owner.query("DELETE FROM film_app.movie_catalog WHERE id LIKE 'animation-test-%'")
     await owner.end()
   }
 })
