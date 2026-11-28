@@ -31,7 +31,11 @@ Az egyéni szavazás a `npm run dev` paranccsal a helyi tartalék katalógusról
 
 Az új körök az 1990-től megjelent filmek közül válogatnak. A korhatár önmagában nem kizáró ok. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek IMDb-azonosítói és forrásai a `shared/catalog-exclusions.ts` fájlban szerepelnek.
 
-A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlban add meg `REELDB_API_KEY` néven. A katalógusimport a Wikidatát használja. A futó szerver a lezárt tízes listák hiányzó vagy elavult poszter- és IMDb-adatait kérdezi le a ReelDB-től, majd eltárolja őket a későbbi köröknek. A szavazás közben az elérhető adatokat azonnal megjeleníti. [ReelDB](https://reeldb.io/)
+A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlban add meg `REELDB_API_KEY` néven. A 007-es migráció alkalmazása után a szerver a katalógus hiányzó adatait háttérben tölti be. A szavazási körök címei elsőbbséget kapnak, a már eltárolt poszterlinkeket és IMDb-pontszámokat pedig a kör adataival együtt küldi el a szerver. [ReelDB](https://reeldb.io/)
+
+Az `OPENAI_API_KEY` opcionális. Akkor add meg a szerver `server/.env` fájljában, ha a hiányzó magyar filmleírásokat automatikusan szeretnéd elkészíteni és ellenőrizni. A szavazás, a már mentett leírások, a poszterek és az IMDb-pontszámok e nélkül is működnek. Újraindítás után a háttérfolyamat az elérhető ReelDB-forrásból készít rövid szöveget, majd külön modellhívással ellenőrzi. A `MOVIE_SYNOPSIS_MODEL` alapértéke `gpt-4.1-mini`.
+
+Az `npm.cmd run movies:synopsis:report` megmutatja a lefedettséget és a még pótlandó címeket. A forrás nélkül maradt vagy ellenőrzésen fennakadt filmek leírását adminisztrátori kapcsolattal az IMDb-azonosító alapján lehet pótolni a `film_app.movie_catalog.synopsis` mezőben.
 
 ## Két eszközös próba helyi hálózaton
 

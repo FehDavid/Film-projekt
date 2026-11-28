@@ -145,7 +145,16 @@ button svg { flex: none; }
   min-height: 2.85rem;
   margin-top: 2rem;
 }
-.home-start { min-width: 8.5rem; }
+.home-start { inline-size: min(100%, 13rem); }
+.home-start.primary:disabled {
+  opacity: 1;
+  color: var(--muted);
+  background: var(--surface);
+  border-color: var(--border);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-start { transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease; }
+}
 .icon-button { display: grid; place-items: center; min-width: 2.75rem; min-height: 2.75rem; padding: .35rem; border: 1px solid var(--border); background: transparent; color: var(--text); }
 
 dialog { width: min(31rem, 100% - 2rem); padding: 1.4rem; border: 1px solid var(--border); color: var(--text); background: var(--surface); }
@@ -175,7 +184,6 @@ dialog p { margin-bottom: 0; line-height: 1.5; }
   .home-copy { width: auto; padding: var(--home-copy-start) 0.8rem 1.1rem; }
   .home h1 { font-size: clamp(3.35rem, 13vw, 5.4rem); }
   .home-copy > p { margin: 1rem 0 1.35rem; }
-  .home-start-slot:empty { display: none; }
   .home-visual { overflow: hidden; }
   .home-photo {
     position: absolute;

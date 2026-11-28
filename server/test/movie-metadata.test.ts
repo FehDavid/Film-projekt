@@ -57,6 +57,7 @@ before(async () => {
 beforeEach(async () => {
   await owner.query('DELETE FROM film_app.movie_metadata')
   await owner.query(`TRUNCATE film_app.movie_metadata_jobs, film_app.reeldb_requests;
+    UPDATE film_app.movie_catalog SET synopsis_source = NULL, synopsis_issue = NULL;
     UPDATE film_app.reeldb_request_gate SET cooldown_until = '-infinity'`)
 })
 
@@ -88,6 +89,69 @@ async function requestMetadata(ids: readonly string[] = ['arrival', 'inception',
   assert.equal(response.status, 200)
   return response.json()
 }
+
+test('prefills the catalog while prioritizing round titles and collecting synopsis sources', async () => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  const requests: string[] = []
+  const store = new MovieMetadataStore(runtime, apiKey, async input => {
+    const imdb = new URL(String(input)).searchParams.get('imdb')!
+    requests.push(imdb)
+    return Response.json({ ids: { imdb }, type: 'movie', plot: imdb === 'tt0133093' ? 'A hacker meets a stranger.' : null })
+  }, true)
+  await store.enqueue(runtime, ['the-matrix'])
+  store.onModuleInit()
+  try {
+    await eventually(async () => (await owner.query('SELECT 1 FROM film_app.movie_metadata')).rowCount === 3)
+    assert.equal(requests[0], 'tt0133093')
+    const { rows } = await owner.query('SELECT synopsis_source, synopsis_issue FROM film_app.movie_catalog ORDER BY id')
+    assert.deepEqual(rows, [
+      { synopsis_source: null, synopsis_issue: 'missing-source' },
+      { synopsis_source: null, synopsis_issue: 'missing-source' },
+      { synopsis_source: 'A hacker meets a stranger.', synopsis_issue: null },
+    ])
+  } finally {
+    await store.onModuleDestroy()
+  }
+})
+
+for (const [limit, age] of [[40, '1 second'], [900, '1 hour']] as const) {
+  test(`reserves ReelDB capacity for rounds at the ${limit}-request background threshold`, async () => {
+    const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+    await owner.query(`INSERT INTO film_app.reeldb_requests (requested_at)
+      SELECT now() - $2::interval FROM generate_series(1, $1::int)`, [limit, age])
+    const requests: string[] = []
+    const store = new MovieMetadataStore(runtime, apiKey, async input => {
+      const imdb = new URL(String(input)).searchParams.get('imdb')!
+      requests.push(imdb)
+      return Response.json({ ids: { imdb }, type: 'movie', ratings: { imdb: { rating: 8.5 } } })
+    }, true)
+    store.onModuleInit()
+    try {
+      await eventually(async () => (await owner.query('SELECT 1 FROM film_app.movie_metadata_jobs')).rowCount === 3)
+      await delay(25)
+      assert.deepEqual(requests, [])
+      await store.enqueue(runtime, ['the-matrix'])
+      store.wake()
+      await eventually(async () => (await requestMetadata(['the-matrix']))['the-matrix']?.imdbRating === 8.5)
+      assert.deepEqual(requests, ['tt0133093'])
+    } finally {
+      await store.onModuleDestroy()
+    }
+  })
+}
+
+test('publishes only short synopses approved by the independent check', async () => {
+  const { generateSynopsis } = await import('../src/movie-synopsis.js')
+  const movie = { imdb_id: 'tt0133093', title: 'The Matrix', year: 1999, synopsis_source: 'A hacker meets a stranger.' }
+  const config = { apiKey: 'test', model: 'test' }
+  const signal = new AbortController().signal
+  const draft = 'Egy hacker találkozik egy idegennel.'
+  const mock = (outputs: string[]) => async () =>
+    Response.json({ output: [{ content: [{ type: 'output_text', text: outputs.shift() }] }] })
+  assert.equal(await generateSynopsis(movie, config, signal, mock([draft, 'PASS'])), draft)
+  assert.equal(await generateSynopsis(movie, config, signal, mock([draft, 'FAIL'])), null)
+  assert.equal(await generateSynopsis(movie, config, signal, mock(['SKIP'])), null)
+})
 
 test('exposes cached TMDB and ReelDB poster URLs and numeric ratings on a public route', async () => {
   assert.deepEqual(await requestMetadata(), {})

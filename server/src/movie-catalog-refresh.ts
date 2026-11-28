@@ -50,9 +50,12 @@ export async function applyMovieCatalog(
       )
       ON CONFLICT (imdb_id) DO UPDATE SET
         title = EXCLUDED.title, year = EXCLUDED.year, duration = EXCLUDED.duration,
-        genres = EXCLUDED.genres, familiarity = EXCLUDED.familiarity, synopsis = EXCLUDED.synopsis
+        genres = EXCLUDED.genres, familiarity = EXCLUDED.familiarity,
+        synopsis = CASE WHEN nullif(btrim(saved.synopsis), '') IS NOT NULL
+          THEN saved.synopsis ELSE EXCLUDED.synopsis END
       WHERE (saved.title, saved.year, saved.duration, saved.genres, saved.familiarity, saved.synopsis)
-        IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.year, EXCLUDED.duration, EXCLUDED.genres, EXCLUDED.familiarity, EXCLUDED.synopsis)
+        IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.year, EXCLUDED.duration, EXCLUDED.genres, EXCLUDED.familiarity,
+          CASE WHEN nullif(btrim(saved.synopsis), '') IS NOT NULL THEN saved.synopsis ELSE EXCLUDED.synopsis END)
     `, [JSON.stringify(movies)])
     const { rowCount: removed } = await client.query('DELETE FROM film_app.movie_catalog WHERE NOT (imdb_id = ANY($1::text[]))', [movies.map(movie => movie.imdbId)])
     await client.query('COMMIT')

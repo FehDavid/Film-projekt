@@ -13,6 +13,7 @@ const maxTimerDelay = 2_147_483_647
 const dayMs = 86_400_000
 
 interface QueuedMovie {
+  round_priority: boolean
   movie_id: string
   imdb_id: string
   attempts: number
@@ -26,6 +27,17 @@ interface Claim {
 }
 
 type ReelDbResult = Awaited<ReturnType<typeof requestReelDbMetadata>>
+
+async function enqueueCatalogMetadata(db: Pick<Pool, 'query'>): Promise<void> {
+  await db.query(`INSERT INTO film_app.movie_metadata_jobs (movie_id)
+    SELECT c.id FROM film_app.movie_catalog c
+    LEFT JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
+    WHERE m.movie_id IS NULL OR (m.updated_at < now() - ${cacheTtl}
+      AND (m.poster_url IS NULL OR m.imdb_rating IS NULL)) OR
+      (nullif(btrim(c.synopsis), '') IS NULL AND c.synopsis_source IS NULL AND c.synopsis_issue IS NULL)
+    ORDER BY c.id ON CONFLICT (movie_id) DO UPDATE SET attempts = 0, available_at = now()
+    WHERE movie_metadata_jobs.attempts >= $1 AND movie_metadata_jobs.available_at <= now()`, [maxAttempts])
+}
 
 function movieIdsFromQuery(value: unknown): string[] {
   if (value === undefined) return []
@@ -57,11 +69,12 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
     private readonly pool: Pool,
     private readonly apiKey?: string,
     private readonly fetcher: typeof fetch = fetch,
+    private readonly prefillCatalog = false,
   ) {}
 
-  async list(movieIds: readonly string[]): Promise<MovieMetadataById> {
+  async list(movieIds: readonly string[], db: Pick<Pool, 'query'> = this.pool): Promise<MovieMetadataById> {
     if (!movieIds.length) return {}
-    const { rows } = await this.pool.query<{
+    const { rows } = await db.query<{
       movie_id: string
       poster_url: string | null
       imdb_rating: string | null
@@ -85,13 +98,18 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
 
   async enqueue(db: Pick<Pool, 'query'>, movieIds: readonly string[]): Promise<void> {
     if (!this.apiKey || !movieIds.length) return
-    await db.query(`INSERT INTO film_app.movie_metadata_jobs (movie_id)
-      SELECT c.id FROM film_app.movie_catalog c
+    await db.query(`INSERT INTO film_app.movie_metadata_jobs (movie_id, round_priority)
+      SELECT c.id, true FROM film_app.movie_catalog c
       LEFT JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
       WHERE c.id = ANY($1::text[]) AND (m.updated_at IS NULL OR m.updated_at < now() - ${cacheTtl})
       ORDER BY c.id
-      ON CONFLICT (movie_id) DO UPDATE SET attempts = 0, available_at = now()
-      WHERE movie_metadata_jobs.attempts >= $2 AND movie_metadata_jobs.available_at <= now()`,
+      ON CONFLICT (movie_id) DO UPDATE SET round_priority = true,
+        attempts = CASE WHEN movie_metadata_jobs.attempts >= $2 AND movie_metadata_jobs.available_at <= now()
+          THEN 0 ELSE movie_metadata_jobs.attempts END,
+        available_at = CASE WHEN movie_metadata_jobs.attempts >= $2 AND movie_metadata_jobs.available_at <= now()
+          THEN now() ELSE movie_metadata_jobs.available_at END
+      WHERE NOT movie_metadata_jobs.round_priority
+        OR (movie_metadata_jobs.attempts >= $2 AND movie_metadata_jobs.available_at <= now())`,
     [movieIds, maxAttempts])
   }
 
@@ -130,11 +148,13 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
   }
 
   private async drain(apiKey: string): Promise<void> {
+    if (this.prefillCatalog) await enqueueCatalogMetadata(this.pool)
     while (this.active) {
       this.wakeRequested = false
       const next = await this.claim()
       if ('waitMs' in next) {
-        if (!this.wakeRequested && next.waitMs !== null) this.schedule(next.waitMs)
+        const wait = next.waitMs ?? (this.prefillCatalog ? 30_000 : null)
+        if (!this.wakeRequested && wait !== null) this.schedule(wait)
         return
       }
       if (!this.active) return
@@ -147,15 +167,19 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
     return this.inTransaction(async db => {
       // Serialize claims and cooldown changes across app instances. The transaction ends before HTTP starts.
       await db.query('SELECT 1 FROM film_app.reeldb_request_gate WHERE singleton FOR UPDATE')
-      const { rows: [movie] } = await db.query<QueuedMovie>(`SELECT j.movie_id, c.imdb_id, j.attempts,
-          m.updated_at >= now() - ${cacheTtl} AS warm,
+      const { rows: [movie] } = await db.query<QueuedMovie>(`SELECT j.movie_id, c.imdb_id, j.attempts, j.round_priority,
+          m.updated_at >= now() - ${cacheTtl} AND (
+            nullif(btrim(c.synopsis), '') IS NOT NULL OR c.synopsis_source IS NOT NULL
+            OR c.synopsis_issue IS NOT NULL OR NOT $2::boolean) AS warm,
           ceil(extract(epoch FROM GREATEST(j.available_at, j.leased_until) - clock_timestamp()) * 1000)::float8 AS wait_ms
         FROM film_app.movie_metadata_jobs j
         JOIN film_app.movie_catalog c ON c.id = j.movie_id
         LEFT JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
         WHERE j.attempts < $1
-        ORDER BY GREATEST(j.available_at, j.leased_until), j.movie_id
-        LIMIT 1 FOR UPDATE OF j`, [maxAttempts])
+        ORDER BY (GREATEST(j.available_at, j.leased_until) <= now()) DESC,
+          CASE WHEN GREATEST(j.available_at, j.leased_until) <= now() THEN j.round_priority ELSE false END DESC,
+          GREATEST(j.available_at, j.leased_until), j.movie_id
+        LIMIT 1 FOR UPDATE OF j`, [maxAttempts, this.prefillCatalog])
       if (!movie || movie.wait_ms > 0) return { waitMs: movie?.wait_ms ?? null }
 
       // An enqueue may race with a concurrent cache refresh. Drop the redundant job before reserving quota.
@@ -169,11 +193,11 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
           GREATEST(
             cooldown_until,
             (SELECT requested_at + interval '1 minute' FROM film_app.reeldb_requests
-              WHERE requested_at > now() - interval '1 minute' ORDER BY requested_at DESC LIMIT 1 OFFSET 49),
+              WHERE requested_at > now() - interval '1 minute' ORDER BY requested_at DESC LIMIT 1 OFFSET $1),
             (SELECT requested_at + interval '24 hours' FROM film_app.reeldb_requests
-              ORDER BY requested_at DESC LIMIT 1 OFFSET 999)
+              ORDER BY requested_at DESC LIMIT 1 OFFSET $2)
           ) - clock_timestamp())) * 1000))::float8 AS wait_ms
-        FROM film_app.reeldb_request_gate WHERE singleton`)
+        FROM film_app.reeldb_request_gate WHERE singleton`, movie.round_priority ? [49, 999] : [39, 899])
       if (gate.wait_ms > 0) return { waitMs: gate.wait_ms }
 
       const token = randomUUID()
@@ -200,7 +224,14 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
       if (values) {
         const removed = await db.query('DELETE FROM film_app.movie_metadata_jobs WHERE movie_id = $1 AND lease_token = $2',
           [movie_id, token])
-        if (removed.rowCount) await writeMovieMetadata(db, movie_id, imdb_id, values)
+        if (removed.rowCount) {
+          await writeMovieMetadata(db, movie_id, imdb_id, values)
+          const plot = result.kind === 'title' ? result.plot : null
+          await db.query(`UPDATE film_app.movie_catalog
+            SET synopsis_source = $3, synopsis_issue = CASE WHEN $3::text IS NULL THEN 'missing-source' END
+            WHERE id = $1 AND imdb_id = $2 AND nullif(btrim(synopsis), '') IS NULL
+              AND synopsis_source IS NULL AND synopsis_issue IS NULL`, [movie_id, imdb_id, plot])
+        }
         return
       }
 

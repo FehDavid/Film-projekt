@@ -40,7 +40,7 @@ export class Rooms {
     private readonly pool: Pool,
     private readonly publicOrigin: string,
     private readonly publishChange: (code: string, revision: number) => void,
-    private readonly metadata: Pick<MovieMetadataStore, 'enqueue' | 'wake'>,
+    private readonly metadata: Pick<MovieMetadataStore, 'enqueue' | 'wake' | 'list'>,
   ) {}
 
   async startSoloRound(requestId: string, preference: Preference): Promise<MovieSelection> {
@@ -58,7 +58,8 @@ export class Rooms {
       return selection
     })
     this.metadata.wake()
-    return selection
+    const metadata = await this.metadata.list(selection.movies.map(movie => movie.id))
+    return Object.keys(metadata).length ? { ...selection, metadata } : selection
   }
 
   async create(hash: string): Promise<RoomSnapshot> {
@@ -393,9 +394,11 @@ export class Rooms {
 
     const invite = new URL('/', this.publicOrigin)
     invite.searchParams.set('room', room.code)
+    const metadata = round?.movies.length ? await this.metadata.list(round.movies.map(movie => movie.id), db) : undefined
     return {
       ...room,
-      round: round && { ...round, result: ballots === null ? null : getResults(round.movies, ballots) },
+      round: round && { ...round, ...(metadata && Object.keys(metadata).length ? { metadata } : {}),
+        result: ballots === null ? null : getResults(round.movies, ballots) },
       inviteUrl: invite.toString(),
     }
   }

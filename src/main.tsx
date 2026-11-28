@@ -68,7 +68,6 @@ function App() {
 
   useEffect(() => {
     if (room) return
-    window.scrollTo(0, 0)
     const heading = document.querySelector<HTMLElement>('main .movie-copy h2') ?? document.querySelector<HTMLElement>('main h1')
     heading?.focus({ preventScroll: true })
   }, [pageKey, room])
@@ -162,9 +161,10 @@ function Home({ onStart, creatingRoom, error }: { onStart: (mode: PlayMode) => v
         </button>
       </div>
       <div className="home-start-slot">
-        {selectedMode && <button className="button primary home-start" disabled={creatingRoom} onClick={() => onStart(selectedMode)}>
+        <button className="button primary home-start" disabled={!selectedMode || creatingRoom}
+          onClick={() => { if (selectedMode) onStart(selectedMode) }}>
           {creatingRoom ? 'Szoba létrehozása…' : 'Kezdés'}
-        </button>}
+        </button>
       </div>
       {selectedMode === 'group' && error && <p className="flow-alert" role="alert">{error}</p>}
     </div>
@@ -188,9 +188,17 @@ function FilmFlow({ session, update, home }: FlowProps) {
   const { familiarity } = preference
   const backLabel = stage === 'familiarity' ? 'Műfajok' : 'Kezdőlap'
   const wide = stage === 'voting' || stage === 'results'
-  const metadata = useRoundMetadata(wide ? movies : undefined, offset)
+  const metadata = useRoundMetadata(wide ? movies : undefined, offset, session.metadata)
+  const firstMovie = stage === 'voting' && currentIndex === 0 ? movies[0] : undefined
+  const firstMetadata = firstMovie && metadata[firstMovie.id]
+  const preparingPoster = useFirstPoster(firstMovie ? offset : null, firstMetadata)
+  const assembling = useAssemblyMessage(selecting || preparingPoster)
+  useNextPoster(stage === 'voting' ? metadata[movies[currentIndex + 1]?.id]?.posterUrl : undefined, preparingPoster)
 
   useEffect(() => () => selectionRequest.current?.abort(), [])
+  useEffect(() => {
+    if (firstMovie && !preparingPoster) document.querySelector<HTMLElement>('main .movie-copy h2')?.focus({ preventScroll: true })
+  }, [firstMovie, preparingPoster])
 
   function back() {
     selectionRequest.current?.abort()
@@ -233,6 +241,9 @@ function FilmFlow({ session, update, home }: FlowProps) {
       stage: currentIndex + 1 < movies.length ? 'voting' : 'results',
     })
   }
+
+  if (assembling) return <main className="site-width flow wide voting"><AssemblyCard /></main>
+  if (preparingPoster) return <main className="site-width flow wide voting"><AssemblyCard hidden /></main>
 
   return <main className={`site-width flow${wide ? ' wide' : ''}${stage === 'voting' ? ' voting' : ''}`}>
     {stage !== 'voting' && <button className="flow-back" onClick={back}><ArrowLeft size={17} aria-hidden /> {backLabel}</button>}
@@ -374,7 +385,17 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
     else screen = round.myPreference ? 'waiting' : preferenceStep
   }
   const votingInProgress = screen === 'movies' && typeof nextMovieId === 'string'
-  const metadata = useRoundMetadata(screen === 'movies' || screen === 'results' ? round?.movies : undefined, snapshot?.roundId ?? null)
+  const metadata = useRoundMetadata(screen === 'movies' || screen === 'results' ? round?.movies : undefined,
+    snapshot?.roundId ?? null, round?.metadata)
+  const firstMovie = votingInProgress && round?.movies[0]?.id === nextMovieId ? round?.movies[0] : undefined
+  const preparingPoster = useFirstPoster(firstMovie ? snapshot?.roundId ?? null : null,
+    firstMovie && metadata[firstMovie.id])
+  const finalPreference = pending === 'preference' && screen === 'familiarity'
+    && round?.participants.every(participant => participant.removed || participant.id === viewer?.id || participant.submitted)
+  const assembling = useAssemblyMessage(Boolean(finalPreference) || preparingPoster)
+  const upcomingMovie = votingInProgress && round
+    ? round.movies[round.movies.findIndex(movie => movie.id === nextMovieId) + 1] : undefined
+  useNextPoster(upcomingMovie && metadata[upcomingMovie.id]?.posterUrl, preparingPoster)
   const visibleError = actionError && actionError.stage === stage
     && (actionError.action !== 'preference' || screen === 'familiarity')
     && (actionError.action !== 'vote' || actionError.movieId === nextMovieId) ? actionError.message : null
@@ -479,10 +500,9 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
   }, [code, token, updateSnapshot])
 
   useEffect(() => {
-    window.scrollTo(0, 0)
     const heading = main.current?.querySelector<HTMLElement>('.movie-copy h2') ?? main.current?.querySelector('h1')
     heading?.focus({ preventScroll: true })
-  }, [screen, nextMovieId])
+  }, [screen, nextMovieId, assembling, preparingPoster])
 
   useLayoutEffect(() => onVotingChange(votingInProgress), [onVotingChange, votingInProgress])
 
@@ -543,6 +563,10 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
     if (actionError?.action === 'preference') setActionError(null)
     setPreferenceStep('genres')
   }
+
+  if (assembling || preparingPoster) return <main className="site-width flow wide voting" ref={main}>
+    <AssemblyCard hidden={!assembling} />
+  </main>
 
   return <main className={`site-width flow${votingInProgress ? ' wide voting' : ''}`} ref={main}>
     {!votingInProgress && <button className="flow-back" disabled={screen === 'familiarity' && pending === 'preference'}
@@ -674,7 +698,7 @@ function SharedRoundVoting({ round, metadata, saving, onConfirm }: SharedRoundVo
   if (movie) return <>
     <FlowHeader title="Szavazz a filmekre" />
     <Progress value={currentIndex + 1} total={movies.length} label="film" context="Közös válogatás" />
-    <MovieCard key={movie.id} movie={movie} metadata={metadata[movie.id]} collapseSynopsis />
+    <MovieCard key={movie.id} movie={movie} metadata={metadata[movie.id]} />
     <VoteControls key={`vote-${movie.id}`} onConfirm={onConfirm} last={currentIndex === movies.length - 1} saving={saving} />
     {round.expanded && currentIndex === 0 && <p className="flow-alert">Kibővítettük a válogatást, hogy tíz különböző filmből választhassatok.</p>}
   </>
@@ -808,28 +832,116 @@ function Progress({ value, total, label, context }: { value: number; total: numb
   </div>
 }
 
-function MovieCard({ movie, metadata, collapseSynopsis = false }: {
+function useAssemblyMessage(waiting: boolean) {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (!waiting) {
+      setVisible(false)
+      return
+    }
+    const timer = setTimeout(() => setVisible(true), 250)
+    return () => clearTimeout(timer)
+  }, [waiting])
+  return waiting && visible
+}
+
+const unavailableMobilePosters = new Set<string>()
+
+function preferredPosterUrl(url: string | null | undefined) {
+  if (!url || !matchMedia('(width < 37rem)').matches || unavailableMobilePosters.has(url)) return url
+  return url.replace(/^https:\/\/image\.tmdb\.org\/t\/p\/w500\//, 'https://image.tmdb.org/t/p/w342/')
+}
+
+function useFirstPoster(roundKey: string | number | null, metadata: ProviderMovieMetadata | undefined) {
+  const [readyRound, setReadyRound] = useState<string | number | null>(null)
+  const original = metadata?.posterUrl
+  const url = preferredPosterUrl(original)
+  const pending = metadata?.pending === true
+  const preparing = roundKey !== null && readyRound !== roundKey && Boolean(url || pending)
+
+  useEffect(() => {
+    if (roundKey === null || readyRound === roundKey) return
+    const timer = setTimeout(() => setReadyRound(roundKey), 800)
+    return () => clearTimeout(timer)
+  }, [roundKey, readyRound])
+
+  useEffect(() => {
+    if (roundKey === null || readyRound === roundKey) return
+    if (!url) {
+      if (!pending) setReadyRound(roundKey)
+      return
+    }
+    const image = new Image()
+    image.fetchPriority = 'high'
+    const done = () => setReadyRound(roundKey)
+    image.onload = done
+    image.onerror = () => {
+      if (original && image.src === url && url !== original) {
+        unavailableMobilePosters.add(original)
+        image.src = original
+      } else done()
+    }
+    image.src = url
+    if (image.complete && image.naturalWidth > 0) done()
+    return () => {
+      image.onload = image.onerror = null
+    }
+  }, [roundKey, url, original, pending, readyRound])
+
+  return preparing
+}
+
+function useNextPoster(url: string | null | undefined, preparing: boolean) {
+  const preferred = preferredPosterUrl(url)
+  useEffect(() => {
+    if (!url || !preferred || preparing) return
+    const image = new Image()
+    image.fetchPriority = 'low'
+    if (preferred !== url) image.onerror = () => {
+      unavailableMobilePosters.add(url)
+      image.onerror = null
+      image.src = url
+    }
+    image.src = preferred
+    return () => { image.onerror = null }
+  }, [url, preferred, preparing])
+}
+
+function AssemblyCard({ hidden = false }: { hidden?: boolean }) {
+  return <div className="assembly-card" aria-hidden={hidden || undefined}>
+    {!hidden && <div className="assembly-status" role="status">
+      <span className="assembly-indicator" aria-hidden />
+      <p>A szavazólista összeállítása…</p>
+    </div>}
+  </div>
+}
+
+function MovieCard({ movie, metadata }: {
   movie: Movie
   metadata?: ProviderMovieMetadata
-  collapseSynopsis?: boolean
 }) {
   const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null)
-  const posterUrl = metadata?.posterUrl
+  const originalPosterUrl = metadata?.posterUrl
+  const preferred = preferredPosterUrl(originalPosterUrl)
+  const posterUrl = preferred === failedPosterUrl ? originalPosterUrl : preferred
+  const showPoster = posterUrl && posterUrl !== failedPosterUrl
 
   return <article className="movie-card">
     <div className="movie-poster">
-      {posterUrl && posterUrl !== failedPosterUrl
-        ? <img key={posterUrl} src={posterUrl} alt={`${movie.title} filmplakátja`} decoding="async" onError={() => setFailedPosterUrl(posterUrl)} />
-        : <div className="poster-fallback" data-genre={movie.genres[0]} aria-hidden>
-          <span className="poster-year">{movie.year}</span><span>{movie.title}</span>
-        </div>}
+      <div className="poster-fallback" data-genre={movie.genres[0]} aria-hidden>
+        <span className="poster-year">{movie.year}</span><span>{movie.title}</span>
+      </div>
+      {showPoster && <img key={posterUrl} src={posterUrl} alt={`${movie.title} filmplakátja`} decoding="async" fetchPriority="high"
+        onError={() => {
+          if (originalPosterUrl && posterUrl !== originalPosterUrl) unavailableMobilePosters.add(originalPosterUrl)
+          setFailedPosterUrl(posterUrl)
+        }} />}
     </div>
     <div className="movie-copy">
       <h2 tabIndex={-1}>{movie.title}</h2>
       <MovieMetadata movie={movie} />
       <MovieRating metadata={metadata} showMissing />
-      {collapseSynopsis ? <ResultSynopsis synopsis={movie.synopsis} />
-        : movie.synopsis.trim() && <p className="movie-synopsis">{movie.synopsis}</p>}
+      <ResultSynopsis synopsis={movie.synopsis} />
     </div>
   </article>
 }

@@ -1,4 +1,5 @@
 import { bundledMovieImdbId, isCatalogMovieEligible } from '../shared/movie-catalog-policy.js'
+import type { MovieMetadataById } from '../shared/movie-metadata.js'
 
 export const genres = {
   horror: 'Horror',
@@ -123,6 +124,7 @@ export const catalog = bundledCatalog.filter(({ id, year }) => {
 export const roundSize = 10
 
 export interface MovieSelection {
+  metadata?: MovieMetadataById
   movies: Movie[]
   expanded: boolean
 }

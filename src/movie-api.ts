@@ -3,6 +3,8 @@ import type { MovieMetadataById } from '../shared/movie-metadata'
 import { genres, roundSize, type Movie, type MovieSelection, type Preference } from './catalog'
 
 const metadataPollDelay = 1500
+const initialMetadataPollDelay = 400
+const initialMetadataPollWindow = 2000
 const maxMetadataFailures = 3
 
 function isMovieId(value: unknown): value is string {
@@ -52,7 +54,8 @@ export async function requestSoloRound(preference: Preference, signal: AbortSign
       if (!isRecord(data) || typeof data.expanded !== 'boolean' || !Array.isArray(data.movies)
         || data.movies.length !== roundSize || !data.movies.every(isMovie)
         || new Set(data.movies.map(movie => movie.id)).size !== roundSize) return
-      return { movies: data.movies, expanded: data.expanded }
+      return { movies: data.movies, expanded: data.expanded,
+        metadata: isRecord(data.metadata) ? readMetadata(data.metadata, data.movies.map(movie => movie.id)) : undefined }
     } catch {
       // Retry with the same round request ID after an interrupted connection.
     }
@@ -68,8 +71,10 @@ async function fetchMetadata(ids: string[], signal: AbortSignal): Promise<MovieM
   if (!response.ok) return {}
 
   const data: unknown = await response.json()
-  if (!isRecord(data)) return {}
+  return isRecord(data) ? readMetadata(data, ids) : {}
+}
 
+function readMetadata(data: Record<string, unknown>, ids: string[]): MovieMetadataById {
   const metadata: MovieMetadataById = {}
   for (const id of ids) {
     const entry = data[id]
@@ -83,8 +88,11 @@ async function fetchMetadata(ids: string[], signal: AbortSignal): Promise<MovieM
   return metadata
 }
 
-export function useRoundMetadata(movies: readonly Movie[] | undefined, roundKey: number | string | null) {
+export function useRoundMetadata(
+  movies: readonly Movie[] | undefined, roundKey: number | string | null, initial?: MovieMetadataById,
+) {
   const idsKey = movies ? [...new Set(movies.map(movie => movie.id).filter(isMovieId))].slice(0, roundSize).join(',') : ''
+  const pendingKey = initial ? idsKey.split(',').filter(id => initial[id]?.pending).join(',') : idsKey
   const [metadata, setMetadata] = useState<{ idsKey: string; roundKey: number | string; data: MovieMetadataById }>()
 
   useEffect(() => {
@@ -93,8 +101,8 @@ export function useRoundMetadata(movies: readonly Movie[] | undefined, roundKey:
     const activeRound = roundKey
     const request = new AbortController()
     const { signal } = request
-    const ids = idsKey.split(',')
     let timer: ReturnType<typeof setTimeout> | undefined
+    const fastUntil = performance.now() + initialMetadataPollWindow
 
     async function load(requestedIds: string[], previous: MovieMetadataById, failures = 0) {
       const incoming = await fetchMetadata(requestedIds, signal).catch(() => undefined)
@@ -108,20 +116,32 @@ export function useRoundMetadata(movies: readonly Movie[] | undefined, roundKey:
       for (const id of requestedIds) {
         const entry = incoming?.[id]
         if (entry) data[id] = entry
-        else if (data[id]?.pending) data[id] = { ...data[id], pending: false }
+        else data[id] = { posterUrl: null, imdbRating: null }
       }
       setMetadata({ idsKey, roundKey: activeRound, data })
 
       const pendingIds = requestedIds.filter(id => data[id]?.pending)
-      if (pendingIds.length) timer = setTimeout(() => { void load(pendingIds, data) }, metadataPollDelay)
+      if (pendingIds.length) {
+        const delay = performance.now() + initialMetadataPollDelay <= fastUntil
+          ? initialMetadataPollDelay : metadataPollDelay
+        timer = setTimeout(() => { void load(pendingIds, data) }, delay)
+      }
     }
 
-    void load(ids, {})
+    if (pendingKey) void load(pendingKey.split(','), {})
     return () => {
       request.abort()
       clearTimeout(timer)
     }
-  }, [idsKey, roundKey])
+  }, [idsKey, roundKey, pendingKey])
 
-  return metadata && metadata.roundKey === roundKey && metadata.idsKey === idsKey ? metadata.data : {}
+  if (!metadata || metadata.roundKey !== roundKey || metadata.idsKey !== idsKey) return initial ?? {}
+  const data = { ...initial }
+  for (const [id, entry] of Object.entries(metadata.data)) {
+    const seed = initial?.[id]
+    if (seed && !seed.pending) continue
+    data[id] = { ...entry, posterUrl: entry.posterUrl ?? seed?.posterUrl ?? null,
+      imdbRating: entry.imdbRating ?? seed?.imdbRating ?? null }
+  }
+  return data
 }

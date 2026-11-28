@@ -9,7 +9,7 @@ interface MetadataValues {
 }
 
 type ReelDbResult =
-  | { kind: 'title'; values: MetadataValues; invalidFields: FieldFailure[] }
+  | { kind: 'title'; values: MetadataValues; invalidFields: FieldFailure[]; plot: string | null }
   | { kind: 'invalid-title' }
   | { kind: 'request-error'; status?: number; retryAfter?: string | null }
 
@@ -88,7 +88,9 @@ export async function requestReelDbMetadata(
   const invalidFields: FieldFailure[] = []
   if (posterUrl === null && data.poster != null) invalidFields.push('poster')
   if (rating === undefined) invalidFields.push('rating')
-  return { kind: 'title', values: { posterUrl, imdbRating: rating ?? null }, invalidFields }
+  const plot = typeof data.plot === 'string' ? data.plot.trim().slice(0, 6000) : ''
+  return { kind: 'title', values: { posterUrl, imdbRating: rating ?? null }, invalidFields,
+    plot: plot && !/^(?:n\/a|unknown|no (?:plot|overview)[.!]?)$/i.test(plot) ? plot : null }
 }
 
 export async function writeMovieMetadata(

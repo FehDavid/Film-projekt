@@ -1,5 +1,6 @@
 import { selectMovies, type Familiarity, type Movie, type MovieSelection, type Preference } from './catalog'
 import type { Vote } from './results'
+import type { MovieMetadataById } from '../shared/movie-metadata'
 
 export type PlayMode = 'solo' | 'group'
 type Stage = 'genres' | 'familiarity' | 'voting' | 'results'
@@ -12,6 +13,7 @@ export interface Session {
   ballots: Record<string, Vote>
   expanded: boolean
   offset: number
+  metadata?: MovieMetadataById
 }
 
 const storageKey = 'ma-nalam-film-session-v1'
@@ -45,6 +47,6 @@ export function saveSession(session: Session | null) {
 
 export function beginVoting(session: Session, offset = session.offset, selection?: MovieSelection): Session {
   const preference = { ...session.preference, familiarity: session.preference.familiarity ?? 'any' }
-  const { movies, expanded } = selection ?? selectMovies([preference], offset)
-  return { ...session, movies, expanded, offset, stage: 'voting', ballots: {} }
+  const { movies, expanded, metadata } = selection ?? selectMovies([preference], offset)
+  return { ...session, movies, expanded, metadata, offset, stage: 'voting', ballots: {} }
 }

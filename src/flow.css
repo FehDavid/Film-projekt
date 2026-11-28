@@ -151,6 +151,42 @@
 .progress progress::-webkit-progress-value { background: var(--accent); }
 .progress progress::-moz-progress-bar { background: var(--accent); }
 
+.assembly-card {
+  display: grid;
+  place-items: center;
+  min-height: clamp(19rem, 52vw, 22rem);
+  padding: 1.5rem;
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--accent);
+  background: var(--paper);
+  color: var(--ink);
+  text-align: center;
+}
+
+.assembly-status {
+  display: grid;
+  justify-items: center;
+  gap: 0.9rem;
+  font-weight: 700;
+}
+
+.assembly-status p { margin: 0; }
+
+.assembly-indicator {
+  display: block;
+  width: 2rem;
+  height: 2rem;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .assembly-indicator { animation: assembly-spin 900ms linear infinite; }
+}
+
+@keyframes assembly-spin { to { transform: rotate(1turn); } }
+
 .movie-card {
   display: grid;
   background: var(--paper);
@@ -159,6 +195,7 @@
 }
 
 .movie-poster {
+  display: grid;
   aspect-ratio: 2 / 3;
   align-self: start;
   min-width: 0;
@@ -166,7 +203,9 @@
   background: var(--surface);
 }
 
+.movie-poster > * { grid-area: 1 / 1; }
 .movie-poster img {
+  position: relative;
   display: block;
   width: 100%;
   height: 100%;
@@ -230,7 +269,7 @@
   overflow-wrap: anywhere;
 }
 
-.movie-copy { min-width: 0; padding: clamp(1rem, 4vw, 2rem); }
+.movie-copy { align-self: start; min-width: 0; padding: clamp(1rem, 4vw, 2rem); }
 .movie-copy h2, .result-card h2 {
   margin: 0 0 0.45rem;
   font: 700 clamp(2.1rem, 6vw, 3.6rem)/0.98 var(--display);
@@ -240,7 +279,6 @@
 .movie-meta { margin: 0.35rem 0 0; color: var(--section-muted, var(--muted)); font-size: 0.875rem; }
 .movie-rating { margin: 0.55rem 0 0; color: var(--section-muted, var(--muted)); font-size: 0.875rem; }
 .movie-rating strong { color: var(--ink); }
-.movie-synopsis { margin: 0.65rem 0 0; line-height: 1.45; }
 .movie-card .result-synopsis { margin-top: 0.3rem; }
 .movie-card .result-synopsis summary { text-decoration: underline; text-underline-offset: 0.2em; }
 
@@ -362,7 +400,6 @@
 @media (min-width: 37rem) {
   .choice-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .movie-card { grid-template-columns: clamp(11rem, 22vw, 14rem) minmax(0, 1fr); }
-  .movie-copy { align-self: center; }
   .result-card { padding: 1.35rem; }
   .result-counts, .vote-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }

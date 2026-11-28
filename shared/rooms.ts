@@ -1,5 +1,6 @@
 import type { Movie, Preference } from '../src/catalog.js'
 import type { RoundResult } from '../src/results.js'
+import type { MovieMetadataById } from './movie-metadata.js'
 
 export type RoomStage = 'lobby' | 'genres' | 'movies'
 export type RoomRole = 'host' | 'guest'
@@ -19,6 +20,7 @@ export interface RoundSnapshot {
   participants: RoundParticipant[]
   myPreference: Preference | null
   movies: Movie[]
+  metadata?: MovieMetadataById
   expanded: boolean
   viewerRemoved: boolean
   voting: {

@@ -5,6 +5,7 @@ import { HttpAdapterHost, NestFactory } from '@nestjs/core'
 import type { Pool } from 'pg'
 import { CatalogController } from './catalog.controller.js'
 import { MovieMetadataController, MovieMetadataStore } from './movie-metadata.js'
+import { MovieSynopsisWorker } from './movie-synopsis.js'
 import { RoomEvents } from './room-events.js'
 import { RoomError } from './room-input.js'
 import { Rooms } from './rooms.js'
@@ -34,18 +35,20 @@ class RoomExceptionFilter implements ExceptionFilter {
   }
 }
 
-export async function createApp({ pool, publicOrigin, reeldbApiKey, metadataFetch }: {
+export async function createApp({ pool, publicOrigin, reeldbApiKey, metadataFetch, prefillCatalog, synopsis }: {
   pool: Pool
   publicOrigin: string
   reeldbApiKey?: string
   metadataFetch?: typeof fetch
+  prefillCatalog?: boolean
+  synopsis?: { apiKey: string; model: string }
 }): Promise<INestApplication> {
   const origin = new URL(publicOrigin)
   if (origin.protocol !== 'http:' && origin.protocol !== 'https:') {
     throw new Error('PUBLIC_ORIGIN must be an HTTP or HTTPS URL.')
   }
   const events = new RoomEvents()
-  const metadata = new MovieMetadataStore(pool, reeldbApiKey, metadataFetch)
+  const metadata = new MovieMetadataStore(pool, reeldbApiKey, metadataFetch, prefillCatalog)
   const rooms = new Rooms(pool, origin.origin, (code, revision) => events.publish(code, revision), metadata)
 
   @Module({
@@ -54,6 +57,7 @@ export async function createApp({ pool, publicOrigin, reeldbApiKey, metadataFetc
       { provide: Rooms, useValue: rooms },
       { provide: RoomEvents, useValue: events },
       { provide: MovieMetadataStore, useValue: metadata },
+      { provide: MovieSynopsisWorker, useValue: new MovieSynopsisWorker(pool, synopsis) },
     ],
   })
   class RoomModule {}
