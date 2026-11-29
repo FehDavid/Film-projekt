@@ -3,6 +3,15 @@ import { test } from 'node:test'
 import { catalog, roundSize, selectMovies, type Genre, type Movie } from '../../src/catalog.js'
 import { selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type WikidataBinding } from '../src/movie-catalog-import.js'
 
+test('catalog approval fingerprints structure while preserving genre display order', async () => {
+  const { catalogFingerprint } = await import('../src/movie-catalog-refresh.js')
+  const saved = selectCatalogMovies([], 2000).movies
+  const movie = saved.find(entry => entry.genres.length > 1)!
+  assert.equal(catalogFingerprint(saved), catalogFingerprint([...saved].reverse()))
+  assert.equal(catalogFingerprint([movie]), catalogFingerprint([{ ...movie, synopsis: 'New description.' }]))
+  assert.notEqual(catalogFingerprint([movie]), catalogFingerprint([{ ...movie, genres: [...movie.genres].reverse() }]))
+})
+
 function film(id: number, imdb: string, sitelinks: number, genre = 'Q130232'): WikidataBinding {
   return {
     film: { value: `http://www.wikidata.org/entity/Q${id}` },
@@ -31,6 +40,21 @@ test('new rounds exclude animation until a participant chooses it, including whe
 
   const selected = selectMovies([adventure, { genres: ['animation'], familiarity: 'known' }], 0, source)
   assert(selected.movies.some(movie => movie.genres.includes('animation')))
+})
+
+test('a reroll includes a fresh match even when the previous films score higher', () => {
+  const preference = { genres: ['adventure', 'action'] as Genre[], familiarity: 'known' as const }
+  const previous = Array.from({ length: roundSize }, (_, index): Movie => ({
+    id: `previous-${index}`, title: `Film ${index}`, year: 2010, duration: 100, synopsis: '',
+    genres: ['adventure', 'action'], familiarity: 'known',
+  }))
+  const fresh: Movie = { ...previous[0], id: 'new-live-action', genres: ['adventure'] }
+  const animated: Movie = { ...previous[0], id: 'new-animation', genres: ['adventure', 'action', 'animation'] }
+  const rerolled = selectMovies([preference], 0, [...previous, animated, fresh], previous.map(movie => movie.id))
+  assert.equal(rerolled.movies.length, roundSize)
+  assert(rerolled.movies.some(movie => movie.id === fresh.id))
+  assert(rerolled.movies.every(movie => !movie.genres.includes('animation')))
+  assert.equal(rerolled.expanded, false)
 })
 
 test('flags independently verified animated titles in both saved and new catalog entries', () => {

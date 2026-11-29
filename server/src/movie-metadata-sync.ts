@@ -1,7 +1,7 @@
 import type { Pool } from 'pg'
+import { readCatalogEvidence, type CatalogEvidence } from './movie-catalog-quality.js'
 
-type FailureReason = 'request' | 'title' | 'poster' | 'rating'
-type FieldFailure = Extract<FailureReason, 'poster' | 'rating'>
+type FieldFailure = 'poster' | 'rating'
 
 interface MetadataValues {
   posterUrl: string | null
@@ -9,22 +9,9 @@ interface MetadataValues {
 }
 
 type ReelDbResult =
-  | { kind: 'title'; values: MetadataValues; invalidFields: FieldFailure[]; plot: string | null }
+  | { kind: 'title'; values: MetadataValues; invalidFields: FieldFailure[]; plot: string | null; evidence: CatalogEvidence }
   | { kind: 'invalid-title' }
   | { kind: 'request-error'; status?: number; retryAfter?: string | null }
-
-interface SyncOptions {
-  pool: Pick<Pool, 'query'>
-  movies: readonly (readonly [movieId: string, imdbId: string])[]
-  apiKey: string
-  fetcher?: typeof fetch
-}
-
-interface SyncSummary {
-  posters: number
-  ratings: number
-  failures: { movieId: string; reason: FailureReason; status?: number }[]
-}
 
 const requestTimeout = 8_000
 const tmdbPoster = /^https:\/\/image\.tmdb\.org\/t\/p\/(?:original|w500)\/([a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp))$/
@@ -62,12 +49,20 @@ function readImdbRating(ratings: unknown): number | null | undefined {
   return typeof rating === 'number' && Number.isFinite(rating) && rating >= 1 && rating <= 10 ? rating : undefined
 }
 
+function readSynopsisSource(value: unknown): string | null {
+  if (typeof value !== 'string' || value.includes('\0')) return null
+  const text = value.trim()
+  if (!text || /^(?:n\/a|unknown|not available|no (?:plot|overview|description)(?: available)?)[.!]?$/i.test(text)) return null
+  return text.slice(0, 6000)
+}
+
 export async function requestReelDbMetadata(
   imdbId: string,
   apiKey: string,
   fetcher: typeof fetch,
   shutdown?: AbortSignal,
 ): Promise<ReelDbResult> {
+  if (!/^tt[0-9]{7,62}$/.test(imdbId)) return { kind: 'invalid-title' }
   let data: unknown
   try {
     const response = await requestTitle(fetcher, imdbId, apiKey, shutdown)
@@ -88,9 +83,9 @@ export async function requestReelDbMetadata(
   const invalidFields: FieldFailure[] = []
   if (posterUrl === null && data.poster != null) invalidFields.push('poster')
   if (rating === undefined) invalidFields.push('rating')
-  const plot = typeof data.plot === 'string' ? data.plot.trim().slice(0, 6000) : ''
   return { kind: 'title', values: { posterUrl, imdbRating: rating ?? null }, invalidFields,
-    plot: plot && !/^(?:n\/a|unknown|no (?:plot|overview)[.!]?)$/i.test(plot) ? plot : null }
+    plot: readSynopsisSource(data.description) ?? readSynopsisSource(data.plot),
+    evidence: readCatalogEvidence(data.genres, data.runtime) }
 }
 
 export async function writeMovieMetadata(
@@ -109,41 +104,4 @@ export async function writeMovieMetadata(
         imdb_rating = CASE WHEN movie_metadata.imdb_id = EXCLUDED.imdb_id
           THEN COALESCE(EXCLUDED.imdb_rating, movie_metadata.imdb_rating) ELSE EXCLUDED.imdb_rating END,
         updated_at = now()`, [movieId, imdbId, posterUrl, imdbRating])
-}
-
-export async function syncMovieMetadata({ pool, movies, apiKey, fetcher = fetch }: SyncOptions): Promise<SyncSummary> {
-  const movieIds = new Set<string>()
-  const imdbIds = new Set<string>()
-  for (const [movieId, imdbId] of movies) {
-    if (!/^tt[0-9]{7,}$/.test(imdbId) || imdbId !== imdbId.trim() || movieIds.has(movieId) || imdbIds.has(imdbId)) {
-      throw new Error('Invalid IMDb mapping for the movie catalog.')
-    }
-    movieIds.add(movieId)
-    imdbIds.add(imdbId)
-  }
-
-  const summary: SyncSummary = { posters: 0, ratings: 0, failures: [] }
-  for (const [movieId, imdbId] of movies) {
-    const result = await requestReelDbMetadata(imdbId, apiKey, fetcher)
-    if (result.kind === 'request-error') {
-      const { status } = result
-      summary.failures.push(status === undefined ? { movieId, reason: 'request' } : { movieId, reason: 'request', status })
-      if (status === 401 || status === 403 || status === 429) break
-      continue
-    }
-    if (result.kind === 'invalid-title') {
-      summary.failures.push({ movieId, reason: 'title' })
-      continue
-    }
-
-    const { posterUrl, imdbRating } = result.values
-    for (const reason of result.invalidFields) summary.failures.push({ movieId, reason })
-    if (posterUrl === null && imdbRating === null) continue
-
-    await writeMovieMetadata(pool, movieId, imdbId, result.values)
-
-    if (posterUrl !== null) summary.posters++
-    if (imdbRating !== null) summary.ratings++
-  }
-  return summary
 }

@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put } from '@nestjs/common'
-import { bearerHash, readNickname, readParticipantId, readPreference, readVote, roomCode } from './room-input.js'
+import { bearerHash, readNickname, readParticipantId, readPreference, readRoundId, readStartRoom, readVote, roomCode } from './room-input.js'
 import { Rooms } from './rooms.js'
 
 @Controller('api/rooms')
@@ -30,13 +30,19 @@ export class RoomsController {
 
   @Post(':code/start')
   @HttpCode(200)
-  start(@Param('code') code: string, @Headers('authorization') authorization?: string) {
-    return this.rooms.start(roomCode(code), bearerHash(authorization))
+  start(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+    return this.rooms.start(roomCode(code), bearerHash(authorization), readStartRoom(body))
+  }
+
+  @Post(':code/restart')
+  @HttpCode(200)
+  restart(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+    return this.rooms.restart(roomCode(code), bearerHash(authorization), readRoundId(body))
   }
 
   @Put(':code/preferences')
   submitPreference(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
-    return this.rooms.submitPreference(roomCode(code), bearerHash(authorization), readPreference(body))
+    return this.rooms.submitPreference(roomCode(code), bearerHash(authorization), readRoundId(body), readPreference(body))
   }
 
   @Put(':code/votes/:movieId')
@@ -46,7 +52,7 @@ export class RoomsController {
     @Headers('authorization') authorization: string | undefined,
     @Body() body: unknown,
   ) {
-    return this.rooms.submitVote(roomCode(code), bearerHash(authorization), movieId, readVote(body))
+    return this.rooms.submitVote(roomCode(code), bearerHash(authorization), readRoundId(body), movieId, readVote(body))
   }
 
   @Delete(':code/round-participants/:participantId')
@@ -54,7 +60,8 @@ export class RoomsController {
     @Param('code') code: string,
     @Headers('authorization') authorization: string | undefined,
     @Param('participantId') participantId: string,
+    @Body() body: unknown,
   ) {
-    return this.rooms.removeRoundParticipant(roomCode(code), bearerHash(authorization), readParticipantId(participantId))
+    return this.rooms.removeRoundParticipant(roomCode(code), bearerHash(authorization), readRoundId(body), readParticipantId(participantId))
   }
 }

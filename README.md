@@ -27,7 +27,7 @@ Az egyéni szavazás a `npm run dev` paranccsal a helyi tartalék katalógusról
    npm.cmd run movies:catalog:import -- --dry-run --output $catalogExport
    ```
 
-3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A frissítés 2 000 egyedi IMDb-azonosítót, műfajonként legalább 150 filmet és mindkét ismertségi csoportot ellenőrzi. A megtartott filmek azonosítói megmaradnak. A cserék egyetlen tranzakcióban kerülnek a katalógusba.
+3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A frissítés 2 000 egyedi IMDb-azonosítót, műfajonként legalább 150 filmet és mindkét ismertségi csoportot ellenőrzi. A megtartott filmek aktuális leírásait megőrzi. A cserék egyetlen tranzakcióban kerülnek a katalógusba. A korábban elmentett próbaimporthoz készíts új előnézetet a `--dry-run --input $catalogExport --output` kapcsolókkal és új kimeneti fájllal.
 
 Az új körök az 1990-től megjelent filmek közül válogatnak. A korhatár önmagában nem kizáró ok. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek IMDb-azonosítói és forrásai a `shared/catalog-exclusions.ts` fájlban szerepelnek.
 
@@ -35,7 +35,9 @@ A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlba
 
 Az `OPENAI_API_KEY` opcionális. Akkor add meg a szerver `server/.env` fájljában, ha a hiányzó magyar filmleírásokat automatikusan szeretnéd elkészíteni és ellenőrizni. A szavazás, a már mentett leírások, a poszterek és az IMDb-pontszámok e nélkül is működnek. Újraindítás után a háttérfolyamat az elérhető ReelDB-forrásból készít rövid szöveget, majd külön modellhívással ellenőrzi. A `MOVIE_SYNOPSIS_MODEL` alapértéke `gpt-4.1-mini`.
 
-Az `npm.cmd run movies:synopsis:report` megmutatja a lefedettséget és a még pótlandó címeket. A forrás nélkül maradt vagy ellenőrzésen fennakadt filmek leírását adminisztrátori kapcsolattal az IMDb-azonosító alapján lehet pótolni a `film_app.movie_catalog.synopsis` mezőben.
+Az `npm.cmd run movies:synopsis:report` megmutatja a lefedettséget, a sor állapotát és a még pótlandó címeket. A 009-es migráció a korábban forrás nélkül maradt címeket megjelöli helyreállításra. A `npm.cmd run movies:synopsis:recover -- --dry-run --limit 20` megmutatja a próba címlistáját. A `npm.cmd run movies:synopsis:recover -- --apply --limit 20` a ReelDB háttérsorába helyezi őket. Ha a riportban a `recoveryPilot.ready` értéke `true`, a `npm.cmd run movies:synopsis:recover -- --apply --remaining` sorba helyezi a többi érintett címet. A kvóta és a szavazási körök elsőbbsége a feldolgozáskor is érvényesül. Az ellenőrzésen fennakadt leírás az IMDb-azonosító alapján pótolható a `film_app.movie_catalog.synopsis` mezőben.
+
+Az `npm.cmd run movies:catalog:audit` a 010-es migráció után olvasási módban listázza a műfaj- és játékidőeltéréseket, valamint a hiányzó adatokat. A riport a korábban lekért, IMDb-azonosítóval egyeztetett ReelDB-adatokat használja. A javítási pontok állapota a [javítási tervben](docs/javitasi-terv.md) követhető.
 
 ## Két eszközös próba helyi hálózaton
 

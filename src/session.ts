@@ -47,6 +47,7 @@ export function saveSession(session: Session | null) {
 
 export function beginVoting(session: Session, offset = session.offset, selection?: MovieSelection): Session {
   const preference = { ...session.preference, familiarity: session.preference.familiarity ?? 'any' }
-  const { movies, expanded, metadata } = selection ?? selectMovies([preference], offset)
+  const previousIds = session.stage === 'results' ? session.movies.map(movie => movie.id) : []
+  const { movies, expanded, metadata } = selection ?? selectMovies([preference], offset, undefined, previousIds)
   return { ...session, movies, expanded, metadata, offset, stage: 'voting', ballots: {} }
 }

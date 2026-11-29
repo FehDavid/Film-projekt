@@ -12,7 +12,6 @@ import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
 
 const publicOrigin = 'http://127.0.0.1:5173'
-const movies = [['arrival', 'tt2543164'], ['inception', 'tt1375666']] as const
 const apiKey = 'test-reeldb'
 let cluster: EmbeddedPostgres | undefined
 let workingDir: string | undefined
@@ -57,7 +56,9 @@ before(async () => {
 beforeEach(async () => {
   await owner.query('DELETE FROM film_app.movie_metadata')
   await owner.query(`TRUNCATE film_app.movie_metadata_jobs, film_app.reeldb_requests;
-    UPDATE film_app.movie_catalog SET synopsis_source = NULL, synopsis_issue = NULL;
+    DELETE FROM film_app.movie_catalog_evidence;
+    UPDATE film_app.movie_catalog SET synopsis_source = NULL, synopsis_issue = NULL,
+      synopsis_recovery_status = NULL, synopsis_recovery_pilot = false;
     UPDATE film_app.reeldb_request_gate SET cooldown_until = '-infinity'`)
 })
 
@@ -98,17 +99,61 @@ test('prefills the catalog while prioritizing round titles and collecting synops
     requests.push(imdb)
     return Response.json({ ids: { imdb }, type: 'movie', plot: imdb === 'tt0133093' ? 'A hacker meets a stranger.' : null })
   }, true)
+  await owner.query(`UPDATE film_app.movie_catalog SET synopsis_recovery_status = 'queued', synopsis_recovery_pilot = true
+    WHERE id = 'inception'`)
   await store.enqueue(runtime, ['the-matrix'])
   store.onModuleInit()
   try {
     await eventually(async () => (await owner.query('SELECT 1 FROM film_app.movie_metadata')).rowCount === 3)
-    assert.equal(requests[0], 'tt0133093')
+    assert.deepEqual(requests, ['tt0133093', 'tt1375666', 'tt2543164'])
     const { rows } = await owner.query('SELECT synopsis_source, synopsis_issue FROM film_app.movie_catalog ORDER BY id')
     assert.deepEqual(rows, [
       { synopsis_source: null, synopsis_issue: 'missing-source' },
       { synopsis_source: null, synopsis_issue: 'missing-source' },
       { synopsis_source: 'A hacker meets a stranger.', synopsis_issue: null },
     ])
+  } finally {
+    await store.onModuleDestroy()
+  }
+})
+
+test('recovers a synopsis source independently of malformed ratings and posters', async () => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  await owner.query("UPDATE film_app.movie_catalog SET synopsis_issue = 'missing-source' WHERE id = 'arrival'")
+  const store = new MovieMetadataStore(runtime, apiKey, async () => Response.json({
+    ids: { imdb: 'tt2543164' }, type: 'movie', description: 'An unknown signal arrives.', poster: 42,
+    ratings: { imdb: { rating: 'invalid' } },
+  }))
+  await store.enqueue(runtime, ['arrival'])
+  store.onModuleInit()
+  try {
+    await eventually(async () => (await owner.query("SELECT synopsis_source FROM film_app.movie_catalog WHERE id = 'arrival'")).rows[0].synopsis_source !== null)
+    assert.deepEqual((await owner.query("SELECT synopsis_source, synopsis_issue FROM film_app.movie_catalog WHERE id = 'arrival'")).rows[0],
+      { synopsis_source: 'An unknown signal arrives.', synopsis_issue: null })
+    assert.equal((await owner.query("SELECT attempts FROM film_app.movie_metadata_jobs WHERE movie_id = 'arrival'")).rows[0].attempts, 1)
+  } finally {
+    await store.onModuleDestroy()
+  }
+})
+
+test('processes queued source recovery for an already cached title and records verifiable genre evidence', async () => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  const { readMovieCatalogQuality } = await import('../src/movie-catalog-quality.js')
+  await owner.query(`INSERT INTO film_app.movie_metadata (movie_id, imdb_id, imdb_rating)
+    VALUES ('arrival', 'tt2543164', 8.2);
+    UPDATE film_app.movie_catalog SET synopsis_recovery_status = 'queued' WHERE id = 'arrival';
+    INSERT INTO film_app.movie_metadata_jobs (movie_id) VALUES ('arrival')`)
+  const store = new MovieMetadataStore(runtime, apiKey, async () => Response.json({
+    ids: { imdb: 'tt2543164' }, type: 'movie', description: 'A fictional animated story.',
+    genres: ['Science Fiction', 'Animation'], runtime: 95,
+  }))
+  store.onModuleInit()
+  try {
+    await eventually(async () => (await owner.query("SELECT synopsis_source FROM film_app.movie_catalog WHERE id = 'arrival'")).rows[0].synopsis_source !== null)
+    const report = await readMovieCatalogQuality(runtime)
+    assert.deepEqual(report.genreDisagreements.map(movie => movie.evidenceOnly), [['animation']])
+    assert.equal(report.missingDuration.find(movie => movie.imdb_id === 'tt2543164')?.evidenceMinutes, 95)
+    assert.equal((await requestMetadata(['arrival'])).arrival.imdbRating, 8.2)
   } finally {
     await store.onModuleDestroy()
   }
@@ -147,7 +192,7 @@ test('publishes only short synopses approved by the independent check', async ()
   const signal = new AbortController().signal
   const draft = 'Egy hacker találkozik egy idegennel.'
   const mock = (outputs: string[]) => async () =>
-    Response.json({ output: [{ content: [{ type: 'output_text', text: outputs.shift() }] }] })
+    Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text', text: outputs.shift() }] }] })
   assert.equal(await generateSynopsis(movie, config, signal, mock([draft, 'PASS'])), draft)
   assert.equal(await generateSynopsis(movie, config, signal, mock([draft, 'FAIL'])), null)
   assert.equal(await generateSynopsis(movie, config, signal, mock(['SKIP'])), null)
@@ -365,199 +410,6 @@ for (const { limit, age, expiredAge } of [
   })
 }
 
-test('fetches a ReelDB poster and IMDb rating in one lookup by canonical IMDb ID', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  const seen: string[] = []
-  const fetcher: typeof fetch = async (input, options) => {
-    seen.push(String(input))
-    assert(options?.signal instanceof AbortSignal)
-    assert.equal(options.redirect, 'error')
-    return Response.json({
-      ids: { imdb: 'tt2543164' }, type: 'movie', title: 'Arrival',
-      poster: 'https://image.reeldb.io/tt2543164.jpg', ratings: { imdb: { rating: 7.9 } },
-    })
-  }
-  const summary = await syncMovieMetadata({ pool: owner, movies: movies.slice(0, 1), apiKey, fetcher })
-  assert.deepEqual(summary, { posters: 1, ratings: 1, failures: [] })
-  assert.deepEqual(seen, ['https://api.reeldb.io/v1/title?imdb=tt2543164&append=ratings&apikey=test-reeldb'])
-  assert.deepEqual(await requestMetadata(), {
-    arrival: { posterUrl: 'https://image.reeldb.io/tt2543164.jpg', imdbRating: 7.9 },
-  })
-})
-
-test('normalizes a TMDB CDN poster from a matching ReelDB title', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  const fetcher: typeof fetch = async () => Response.json({
-    ids: { imdb: 'tt0133093' }, type: 'movie', poster: 'https://image.tmdb.org/t/p/original/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg',
-  })
-  const summary = await syncMovieMetadata({ pool: owner, movies: [['the-matrix', 'tt0133093']], apiKey, fetcher })
-  assert.deepEqual(summary, { posters: 1, ratings: 0, failures: [] })
-  assert.deepEqual(await requestMetadata(), {
-    'the-matrix': { posterUrl: 'https://image.tmdb.org/t/p/w500/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg', imdbRating: null },
-  })
-})
-
-test('refreshes valid fields and retains cached values for malformed fields', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  await owner.query(`INSERT INTO film_app.movie_metadata (movie_id, imdb_id, poster_url, imdb_rating)
-    VALUES ('arrival', 'tt2543164', 'https://image.tmdb.org/t/p/w500/old.jpg', 7.8),
-           ('inception', 'tt1375666', null, 8.7)`)
-
-  const fetcher: typeof fetch = async input => {
-    const imdb = new URL(String(input)).searchParams.get('imdb')
-    return Response.json(imdb === 'tt2543164' ? {
-      ids: { imdb }, type: 'movie', poster: 'https://elsewhere.invalid/tt2543164.jpg', ratings: { imdb: { rating: 7.9 } },
-    } : {
-      ids: { imdb }, type: 'movie', poster: 'https://image.reeldb.io/tt1375666.jpg', ratings: { imdb: { rating: '8.8' } },
-    })
-  }
-  const summary = await syncMovieMetadata({ pool: owner, movies, apiKey, fetcher })
-  assert.deepEqual(summary, {
-    posters: 1,
-    ratings: 1,
-    failures: [{ movieId: 'arrival', reason: 'poster' }, { movieId: 'inception', reason: 'rating' }],
-  })
-  assert.deepEqual(await requestMetadata(), {
-    arrival: { posterUrl: 'https://image.tmdb.org/t/p/w500/old.jpg', imdbRating: 7.9 },
-    inception: { posterUrl: 'https://image.reeldb.io/tt1375666.jpg', imdbRating: 8.7 },
-  })
-})
-
-test('leaves missing poster and IMDb rating values independently empty', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  const fetcher: typeof fetch = async input => {
-    const imdb = new URL(String(input)).searchParams.get('imdb')
-    return Response.json(imdb === 'tt2543164' ? {
-      ids: { imdb }, type: 'movie', poster: null, ratings: { imdb: { rating: 7.9 } },
-    } : {
-      ids: { imdb }, type: 'movie', poster: 'https://image.reeldb.io/tt1375666.jpg',
-    })
-  }
-  const summary = await syncMovieMetadata({ pool: owner, movies, apiKey, fetcher })
-  assert.deepEqual(summary, { posters: 1, ratings: 1, failures: [] })
-  assert.deepEqual(await requestMetadata(), {
-    arrival: { posterUrl: null, imdbRating: 7.9 },
-    inception: { posterUrl: 'https://image.reeldb.io/tt1375666.jpg', imdbRating: null },
-  })
-})
-
-test('rejects metadata for a different IMDb ID or a non-movie title', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  const fetcher: typeof fetch = async input => {
-    const imdb = new URL(String(input)).searchParams.get('imdb')
-    return Response.json({
-      ids: { imdb: 'tt1375666' }, type: imdb === 'tt2543164' ? 'movie' : 'series',
-      poster: 'https://image.reeldb.io/tt1375666.jpg', ratings: { imdb: { rating: 8.8 } },
-    })
-  }
-  const summary = await syncMovieMetadata({ pool: owner, movies, apiKey, fetcher })
-  assert.deepEqual(summary, {
-    posters: 0,
-    ratings: 0,
-    failures: [{ movieId: 'arrival', reason: 'title' }, { movieId: 'inception', reason: 'title' }],
-  })
-  assert.deepEqual(await requestMetadata(), {})
-})
-
-test('preserves cache on request and JSON failures and reports only safe details', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  await owner.query(`INSERT INTO film_app.movie_metadata (movie_id, imdb_id, poster_url, imdb_rating)
-    VALUES ('arrival', 'tt2543164', 'https://image.tmdb.org/t/p/w500/old.jpg', 7.8), ('inception', 'tt1375666', null, 8.7)`)
-  const fetcher: typeof fetch = async input => {
-    if (new URL(String(input)).searchParams.get('imdb') === 'tt2543164') throw new Error(String(input))
-    return new Response('invalid JSON')
-  }
-  const summary = await syncMovieMetadata({ pool: owner, movies, apiKey, fetcher })
-  assert.deepEqual(summary, {
-    posters: 0,
-    ratings: 0,
-    failures: [{ movieId: 'arrival', reason: 'request' }, { movieId: 'inception', reason: 'request' }],
-  })
-  assert.deepEqual(await requestMetadata(), {
-    arrival: { posterUrl: 'https://image.tmdb.org/t/p/w500/old.jpg', imdbRating: 7.8 },
-    inception: { posterUrl: null, imdbRating: 8.7 },
-  })
-})
-
-test('stops ReelDB lookups on HTTP 401, 403, or 429', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  for (const status of [401, 403, 429]) {
-    const seen: (string | null)[] = []
-    const fetcher: typeof fetch = async input => {
-      seen.push(new URL(String(input)).searchParams.get('imdb'))
-      return new Response(String(input), { status })
-    }
-    const summary = await syncMovieMetadata({ pool: owner, movies, apiKey, fetcher })
-    assert.deepEqual(seen, ['tt2543164'])
-    assert.deepEqual(summary, {
-      posters: 0, ratings: 0, failures: [{ movieId: 'arrival', reason: 'request', status }],
-    })
-  }
-  assert.deepEqual(await requestMetadata(), {})
-})
-
-test('continues ReelDB lookups after an ordinary HTTP failure', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  const fetcher: typeof fetch = async input => {
-    const imdb = new URL(String(input)).searchParams.get('imdb')
-    if (imdb === 'tt2543164') return new Response(String(input), { status: 503 })
-    return Response.json({ ids: { imdb }, type: 'movie', ratings: { imdb: { rating: 8.8 } } })
-  }
-  const summary = await syncMovieMetadata({ pool: owner, movies, apiKey, fetcher })
-  assert.deepEqual(summary, {
-    posters: 0, ratings: 1, failures: [{ movieId: 'arrival', reason: 'request', status: 503 }],
-  })
-  assert.deepEqual(await requestMetadata(), { inception: { posterUrl: null, imdbRating: 8.8 } })
-})
-
-test('rejects poster URLs for a different IMDb ID and ReelDB URLs with query strings', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  const fetcher: typeof fetch = async input => {
-    const imdb = new URL(String(input)).searchParams.get('imdb')
-    return Response.json({
-      ids: { imdb }, type: 'movie', poster: imdb === 'tt2543164'
-        ? 'https://image.reeldb.io/tt1375666.jpg'
-        : 'https://image.reeldb.io/tt1375666.jpg?ref=other',
-    })
-  }
-  const summary = await syncMovieMetadata({ pool: owner, movies, apiKey, fetcher })
-  assert.deepEqual(summary, {
-    posters: 0,
-    ratings: 0,
-    failures: [{ movieId: 'arrival', reason: 'poster' }, { movieId: 'inception', reason: 'poster' }],
-  })
-  assert.deepEqual(await requestMetadata(), {})
-})
-
-test('rejects IMDb ratings outside the accepted range', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  const fetcher: typeof fetch = async input => {
-    const imdb = new URL(String(input)).searchParams.get('imdb')
-    return Response.json({ ids: { imdb }, type: 'movie', ratings: { imdb: { rating: imdb === 'tt2543164' ? 0 : 10.1 } } })
-  }
-  const summary = await syncMovieMetadata({ pool: owner, movies, apiKey, fetcher })
-  assert.deepEqual(summary, {
-    posters: 0,
-    ratings: 0,
-    failures: [{ movieId: 'arrival', reason: 'rating' }, { movieId: 'inception', reason: 'rating' }],
-  })
-  assert.deepEqual(await requestMetadata(), {})
-})
-
-test('rejects invalid IMDb identifiers before requesting or writing anything', async () => {
-  const { syncMovieMetadata } = await import('../src/movie-metadata-sync.js')
-  let requests = 0
-  const fetcher: typeof fetch = async () => {
-    requests++
-    return Response.json({})
-  }
-  await assert.rejects(() => syncMovieMetadata({
-    pool: owner, movies: [...movies, ['alien', '../invalid']], apiKey, fetcher,
-  }), /Invalid IMDb mapping/)
-  assert.equal(requests, 0)
-  assert.deepEqual(await requestMetadata(), {})
-})
-
 test('the canonical IMDb mapping covers every catalog film exactly once', async () => {
   const { catalog } = await import('../../src/catalog.js')
   const { catalogMovieIds } = await import('../src/movie-imdb-ids.js')
@@ -565,4 +417,41 @@ test('the canonical IMDb mapping covers every catalog film exactly once', async 
   assert.deepEqual(mapped.map(([movieId]) => movieId).sort(), catalog.map(({ id }) => id).sort())
   assert.equal(new Set(mapped.map(([, imdbId]) => imdbId)).size, catalog.length)
   assert.deepEqual(mapped.find(([movieId]) => movieId === 'a-town-called-panic'), ['a-town-called-panic', 'tt1433540'])
+})
+
+test('an import and metadata completion share a lock order and preserve new descriptions', async () => {
+  const { applyMovieCatalog, readMovieCatalog } = await import('../src/movie-catalog-refresh.js')
+  const { genres } = await import('../../src/catalog.js')
+  const before = await readMovieCatalog(owner)
+  const selected = before.filter(movie => movie.id !== 'the-matrix').map(movie => ({
+    ...movie, genres: Object.keys(genres) as (keyof typeof genres)[],
+    familiarity: movie.id === 'arrival' ? 'known' as const : 'hidden' as const,
+  }))
+  await owner.query("INSERT INTO film_app.movie_metadata_jobs (movie_id) VALUES ('the-matrix')")
+  const worker = await owner.connect()
+  let applying: ReturnType<typeof applyMovieCatalog> | undefined
+  try {
+    await worker.query('BEGIN')
+    await worker.query("SET LOCAL lock_timeout = '3s'")
+    await worker.query("DELETE FROM film_app.movie_metadata_jobs WHERE movie_id = 'the-matrix'")
+    applying = applyMovieCatalog(owner, before, selected, 2, 1)
+    void applying.catch(() => {})
+    await eventually(async () => (await owner.query(`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+      AND query = 'LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE'`)).rows.length === 1)
+    await worker.query("UPDATE film_app.movie_catalog SET synopsis = 'New description' WHERE id = 'arrival'")
+    await worker.query('COMMIT')
+    assert.equal((await applying).removed, 1)
+    const current = await readMovieCatalog(owner)
+    assert.equal(current.find(movie => movie.id === 'arrival')?.synopsis, 'New description')
+
+    await owner.query("UPDATE film_app.movie_catalog SET synopsis = NULL WHERE id = 'arrival'")
+    await applyMovieCatalog(owner, current, current, 2, 1)
+    assert.equal((await readMovieCatalog(owner)).find(movie => movie.id === 'arrival')?.synopsis, null)
+    await owner.query("UPDATE film_app.movie_catalog SET title = 'Changed title' WHERE id = 'arrival'")
+    await assert.rejects(applyMovieCatalog(owner, current, current, 2, 1), /changed during the import/)
+  } finally {
+    await worker.query('ROLLBACK').catch(() => {})
+    worker.release()
+    await applying?.catch(() => {})
+  }
 })

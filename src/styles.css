@@ -136,8 +136,7 @@ button svg { flex: none; }
 }
 .button.primary { color: var(--ink); background: var(--accent); border-color: var(--accent); }
 .button.primary:hover:not(:disabled) { background: var(--paper); border-color: var(--paper); }
-.button.secondary:hover:not(:disabled), .button.quiet:hover:not(:disabled), .icon-button:hover { background: var(--surface); border-color: var(--muted); }
-.button.quiet { padding: .45rem .65rem; font-size: .875rem; }
+.button.secondary:hover:not(:disabled), .icon-button:hover { background: var(--surface); border-color: var(--muted); }
 .button:disabled { opacity: .5; }
 .home-start-slot {
   display: grid;

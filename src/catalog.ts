@@ -129,7 +129,7 @@ export interface MovieSelection {
   expanded: boolean
 }
 
-export function selectMovies(preferences: Preference[], offset = 0, source = catalog): MovieSelection {
+export function selectMovies(preferences: Preference[], offset = 0, source = catalog, excludeMovieIds: readonly string[] = []): MovieSelection {
   const demand = new Map<Genre, number>()
   let knownWeight = 0
   for (const preference of preferences) {
@@ -148,6 +148,7 @@ export function selectMovies(preferences: Preference[], offset = 0, source = cat
   const remaining = { known: knownTarget, hidden: roundSize - knownTarget }
   const coverage = new Map<Genre, number>()
   const movies: Movie[] = []
+  const previous = new Set(excludeMovieIds)
   const rotation = Number.isSafeInteger(offset) ? offset : 0
   const available = demand.has('animation') ? [...source] : source.filter(movie => !movie.genres.includes('animation'))
   let expanded = false
@@ -166,6 +167,10 @@ export function selectMovies(preferences: Preference[], offset = 0, source = cat
       expanded = true
       candidates = matchingGenre.length ? matchingGenre : available.filter(matchesFamiliarity)
       if (!candidates.length) candidates = available
+    }
+    if (previous.size) {
+      const fresh = candidates.filter(movie => !previous.has(movie.id))
+      if (fresh.length) candidates = fresh
     }
 
     let bestScore = -1

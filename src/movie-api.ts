@@ -5,7 +5,7 @@ import { genres, roundSize, type Movie, type MovieSelection, type Preference } f
 const metadataPollDelay = 1500
 const initialMetadataPollDelay = 400
 const initialMetadataPollWindow = 2000
-const maxMetadataFailures = 3
+const maxMetadataPollDelay = 45_000
 
 function isMovieId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 80 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
@@ -38,8 +38,10 @@ function newRequestId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
-export async function requestSoloRound(preference: Preference, signal: AbortSignal): Promise<MovieSelection | undefined> {
-  const body = JSON.stringify({ requestId: newRequestId(), preference })
+export async function requestSoloRound(
+  preference: Preference, signal: AbortSignal, excludeMovieIds: readonly string[] = [],
+): Promise<MovieSelection | undefined> {
+  const body = JSON.stringify({ requestId: newRequestId(), preference, excludeMovieIds })
 
   for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
     try {
@@ -67,7 +69,9 @@ async function fetchMetadata(ids: string[], signal: AbortSignal): Promise<MovieM
   const response = await fetch(`/api/movies/metadata?${query}`, {
     cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
   })
-  if (response.status >= 500) throw new Error('Movie metadata is temporarily unavailable')
+  if (response.status === 408 || response.status === 429 || response.status >= 500) {
+    throw new Error('Movie metadata is temporarily unavailable')
+  }
   if (!response.ok) return {}
 
   const data: unknown = await response.json()
@@ -92,46 +96,57 @@ export function useRoundMetadata(
   movies: readonly Movie[] | undefined, roundKey: number | string | null, initial?: MovieMetadataById,
 ) {
   const idsKey = movies ? [...new Set(movies.map(movie => movie.id).filter(isMovieId))].slice(0, roundSize).join(',') : ''
-  const pendingKey = initial ? idsKey.split(',').filter(id => initial[id]?.pending).join(',') : idsKey
+  const pendingKey = initial ? idsKey.split(',').filter(id => !initial[id] || initial[id].pending).join(',') : idsKey
   const [metadata, setMetadata] = useState<{ idsKey: string; roundKey: number | string; data: MovieMetadataById }>()
 
   useEffect(() => {
-    if (!idsKey || roundKey === null) return
+    if (!idsKey || !pendingKey || roundKey === null) return
 
     const activeRound = roundKey
     const request = new AbortController()
     const { signal } = request
     let timer: ReturnType<typeof setTimeout> | undefined
+    let pendingIds = pendingKey.split(',')
+    let delay = metadataPollDelay
+    let loading = false
     const fastUntil = performance.now() + initialMetadataPollWindow
 
-    async function load(requestedIds: string[], previous: MovieMetadataById, failures = 0) {
-      const incoming = await fetchMetadata(requestedIds, signal).catch(() => undefined)
+    async function load() {
+      clearTimeout(timer)
+      if (signal.aborted || document.hidden || !pendingIds.length || loading) return
+      loading = true
+
+      const incoming = await fetchMetadata(pendingIds, signal).catch(() => undefined)
+      loading = false
       if (signal.aborted) return
-      if (!incoming && failures + 1 < maxMetadataFailures) {
-        timer = setTimeout(() => { void load(requestedIds, previous, failures + 1) }, metadataPollDelay)
-        return
+      if (incoming) {
+        const changes = Object.fromEntries(pendingIds.map(id => [id, incoming[id] ?? { posterUrl: null, imdbRating: null }]))
+        setMetadata(previous => ({ idsKey, roundKey: activeRound, data: {
+          ...(previous?.idsKey === idsKey && previous.roundKey === activeRound ? previous.data : {}), ...changes,
+        } }))
+
+        const stillPending = pendingIds.filter(id => incoming[id]?.pending)
+        if (stillPending.length < pendingIds.length) delay = metadataPollDelay
+        pendingIds = stillPending
       }
 
-      const data = { ...previous }
-      for (const id of requestedIds) {
-        const entry = incoming?.[id]
-        if (entry) data[id] = entry
-        else data[id] = { posterUrl: null, imdbRating: null }
-      }
-      setMetadata({ idsKey, roundKey: activeRound, data })
-
-      const pendingIds = requestedIds.filter(id => data[id]?.pending)
-      if (pendingIds.length) {
-        const delay = performance.now() + initialMetadataPollDelay <= fastUntil
-          ? initialMetadataPollDelay : metadataPollDelay
-        timer = setTimeout(() => { void load(pendingIds, data) }, delay)
-      }
+      if (!pendingIds.length || document.hidden) return
+      const fast = incoming && performance.now() + initialMetadataPollDelay <= fastUntil
+      timer = setTimeout(load, fast ? initialMetadataPollDelay : delay)
+      if (!fast) delay = Math.min(delay * 2, maxMetadataPollDelay)
     }
 
-    if (pendingKey) void load(pendingKey.split(','), {})
+    function onVisibilityChange() {
+      if (document.hidden) clearTimeout(timer)
+      else void load()
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    void load()
     return () => {
       request.abort()
       clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [idsKey, roundKey, pendingKey])
 

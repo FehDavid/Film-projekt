@@ -110,7 +110,8 @@ test('creates an invite before the host names themselves and retries return the 
   assert.equal(first.inviteUrl, `${publicOrigin}/?room=${first.code}`)
   assert.equal((await room('GET', `/${first.code}`)).viewer, null)
   assert.equal(first.round, null)
-  await expectError('ROUND_NOT_STARTED', request('PUT', `/${first.code}/preferences`, token, {
+  await expectError('ROOM_CHANGED', request('PUT', `/${first.code}/preferences`, token, {
+    roundId: randomUUID(),
     genres: ['horror'], familiarity: 'any',
   }))
   await expectError('ROOM_NOT_FOUND', request('GET', '/unknown-test-room-code'))
@@ -289,14 +290,127 @@ async function prepareRound(guestCount: number) {
     guests.push({ token, id: joined.viewer.id })
   }
   const started = await room('POST', `${path}/start`, host)
-  return { host, guests, path, started }
+  assert(started.roundId)
+  return { host, guests, path, started, roundId: started.roundId }
 }
 
 const hostPreference = { genres: ['horror', 'thriller'], familiarity: 'known' }
 const guestPreference = { genres: ['comedy'], familiarity: 'hidden' }
 
+test('lets the host remove a guest who submitted preferences while others are still choosing', async () => {
+  const { host, guests: [submitted, pending], path, roundId } = await prepareRound(2)
+  await room('PUT', `${path}/preferences`, host, { ...hostPreference, roundId })
+  await room('PUT', `${path}/preferences`, submitted.token, { ...guestPreference, roundId })
+  const remaining = await room('DELETE', `${path}/round-participants/${submitted.id}`, host, { roundId })
+  assert.equal(remaining.stage, 'genres')
+  assert.deepEqual(remaining.round?.participants.find(({ id }) => id === submitted.id), {
+    id: submitted.id, nickname: 'Guest 1', role: 'guest', submitted: true, removed: true, voteCompleted: false,
+  })
+  const voting = await room('PUT', `${path}/preferences`, pending.token, { ...guestPreference, roundId })
+  assert.equal(voting.stage, 'movies')
+  assert.equal(voting.round?.movies.length, 10)
+})
+
+test('removes a partial ballot without changing the films or counting the removed votes', async () => {
+  const { host, guests: [finished, partial], path, started, roundId } = await prepareRound(2)
+  await room('PUT', `${path}/preferences`, host, { ...hostPreference, roundId })
+  await room('PUT', `${path}/preferences`, finished.token, { ...guestPreference, roundId })
+  const voting = await room('PUT', `${path}/preferences`, partial.token, { ...guestPreference, roundId })
+  const movies = voting.round!.movies
+  const votePath = (movieId: string) => `${path}/votes/${encodeURIComponent(movieId)}`
+  await room('PUT', votePath(movies[0].id), partial.token, { vote: 'maybe', roundId })
+  for (const [index, movie] of movies.entries()) {
+    await room('PUT', votePath(movie.id), host, { vote: index === 0 ? 'watch' : 'seen', roundId })
+    await room('PUT', votePath(movie.id), finished.token, { vote: 'seen', roundId })
+  }
+  const progress = await room('GET', path, host)
+  assert.equal(progress.round?.result, null)
+  assert.deepEqual(progress.round?.voting, { nextMovieId: null, completed: 2, total: 3 })
+  assert.deepEqual(progress.round?.participants.map(({ voteCompleted }) => voteCompleted), [true, true, false])
+  const remove = (id: string, token: string) => request('DELETE', `${path}/round-participants/${id}`, token, { roundId })
+  await expectError('HOST_ONLY', remove(partial.id, finished.token))
+  await expectError('PARTICIPANT_NOT_REMOVABLE', remove(started.viewer!.id, host))
+  await expectError('PARTICIPANT_NOT_REMOVABLE', remove(finished.id, host))
+  const recovered = await room('DELETE', `${path}/round-participants/${partial.id}`, host, { roundId })
+  assert.deepEqual(recovered.round?.movies, movies)
+  assert.deepEqual(recovered.round?.voting, { nextMovieId: null, completed: 2, total: 2 })
+  assert.deepEqual(recovered.round?.result?.shortlist[0]?.counts, { watch: 1, maybe: 0, skip: 0, seen: 1 })
+  assert.equal((await room('GET', path, partial.token)).round?.viewerRemoved, true)
+  await expectError('PARTICIPANT_REMOVED', request('PUT', votePath(movies[1].id), partial.token, { vote: 'watch', roundId }))
+  const archivedVote = await pool!.query('SELECT vote FROM film_app.round_votes WHERE round_id = $1 AND participant_id = $2',
+    [roundId, partial.id])
+  assert.deepEqual(archivedVote.rows, [{ vote: 'maybe' }])
+})
+
+test('restarts the same invite with a selected roster and rejects writes for its archived round', async () => {
+  const { host, guests: [first, second], path, started, roundId } = await prepareRound(2)
+  await room('PUT', `${path}/preferences`, host, { ...hostPreference, roundId })
+  await room('PUT', `${path}/preferences`, first.token, { ...guestPreference, roundId })
+  const list = await room('PUT', `${path}/preferences`, second.token, { ...guestPreference, roundId })
+  const votePath = `${path}/votes/${encodeURIComponent(list.round!.movies[0].id)}`
+  await room('PUT', votePath, second.token, { vote: 'watch', roundId })
+  const removed = await room('DELETE', `${path}/round-participants/${second.id}`, host, { roundId })
+
+  await expectError('AUTH_REQUIRED', request('POST', `${path}/restart`, undefined, { roundId }))
+  await expectError('HOST_ONLY', request('POST', `${path}/restart`, first.token, { roundId }))
+  const socket = connect(started.code, first.token)
+  let lobby: RoomSnapshot
+  try {
+    await connected(socket)
+    const notice = change(socket)
+    lobby = await room('POST', `${path}/restart`, host, { roundId })
+    assert.deepEqual(await notice, { revision: lobby.revision })
+  } finally {
+    socket.disconnect()
+  }
+  assert.equal(lobby.stage, 'lobby')
+  assert.equal(lobby.round, null)
+  assert.equal(lobby.roundId, null)
+  assert.equal(lobby.inviteUrl, started.inviteUrl)
+  assert.deepEqual(lobby.participants, started.participants)
+  assert.equal(lobby.revision, removed.revision + 1)
+  const returned = await room('GET', path, second.token)
+  assert.equal(returned.viewer?.id, second.id)
+  assert.deepEqual(returned.participants, lobby.participants)
+  const publicLobby = await room('GET', path)
+  assert.deepEqual(publicLobby, { ...lobby, viewer: null, participants: [] })
+  const archived = await pool!.query(`SELECT superseded_at IS NOT NULL AS archived,
+      (SELECT count(*)::int FROM film_app.round_movies WHERE round_id = $1) AS movies,
+      (SELECT count(*)::int FROM film_app.round_votes WHERE round_id = $1) AS votes,
+      (SELECT count(*)::int FROM film_app.round_participants WHERE round_id = $1 AND genres IS NOT NULL) AS preferences
+    FROM film_app.rounds WHERE id = $1`, [roundId])
+  assert.deepEqual(archived.rows, [{ archived: true, movies: 10, votes: 1, preferences: 3 }])
+  await expectError('ROOM_CHANGED', request('PUT', votePath, second.token, { vote: 'watch', roundId }))
+  await expectError('ROOM_CHANGED', request('POST', `${path}/start`, host))
+  await expectError('ROOM_CHANGED', request('POST', `${path}/start`, host, {
+    participantIds: [first.id], revision: removed.revision,
+  }))
+  await expectError('NOT_ENOUGH_PARTICIPANTS', request('POST', `${path}/start`, host, {
+    participantIds: [], revision: lobby.revision,
+  }))
+  await expectError('INVALID_INPUT', request('POST', `${path}/start`, host, {
+    participantIds: [first.id, randomUUID()], revision: lobby.revision,
+  }))
+  const next = await room('POST', `${path}/start`, host, { participantIds: [first.id], revision: lobby.revision })
+  assert(next.roundId && next.roundId !== roundId)
+  assert.equal(next.revision, lobby.revision + 1)
+  assert.deepEqual(next.round?.participants.map(({ id }) => id), [started.viewer!.id, first.id])
+  assert.equal((await room('GET', path, second.token)).round, null)
+  await expectError('ROOM_CHANGED', request('PUT', `${path}/preferences`, host, { ...hostPreference, roundId }))
+  await expectError('ROOM_CHANGED', request('DELETE', `${path}/round-participants/${first.id}`, host, { roundId }))
+  await expectError('ROOM_CHANGED', request('POST', `${path}/restart`, host, { roundId }))
+  assert.deepEqual(await room('GET', path, host), next)
+  await room('PUT', `${path}/preferences`, host, { ...hostPreference, roundId: next.roundId })
+  await room('PUT', `${path}/preferences`, first.token, { ...guestPreference, roundId: next.roundId })
+  const nextList = await room('GET', path, host)
+  const nextVotePath = `${path}/votes/${encodeURIComponent(nextList.round!.movies[0].id)}`
+  await expectError('ROOM_CHANGED', request('PUT', nextVotePath, host, { vote: 'watch', roundId }))
+  assert.deepEqual(await room('GET', path, host), nextList)
+  await room('PUT', nextVotePath, host, { vote: 'watch', roundId: next.roundId })
+})
+
 test('stores only valid preferences and makes the submitted answers recoverable and private', async () => {
-  const { host, guests: [guest], path, started } = await prepareRound(1)
+  const { host, guests: [guest], path, started, roundId } = await prepareRound(1)
   const preferencePath = `${path}/preferences`
   assert(started.round)
   assert.equal(started.round.participants.length, 2)
@@ -307,29 +421,30 @@ test('stores only valid preferences and makes the submitted answers recoverable 
     { genres: ['horror', 'horror'], familiarity: 'known' },
     { genres: ['horror', 'comedy', 'thriller', 'drama'], familiarity: 'known' },
     { genres: ['horror'], familiarity: 'other' },
-  ]) await expectError('INVALID_INPUT', request('PUT', preferencePath, host, body))
-  await expectError('AUTH_REQUIRED', request('PUT', preferencePath, newToken(), hostPreference))
-  const saved = await room('PUT', preferencePath, host, hostPreference)
+  ]) await expectError('INVALID_INPUT', request('PUT', preferencePath, host, { ...body, roundId }))
+  await expectError('INVALID_INPUT', request('PUT', preferencePath, host, hostPreference))
+  await expectError('AUTH_REQUIRED', request('PUT', preferencePath, newToken(), { ...hostPreference, roundId }))
+  const saved = await room('PUT', preferencePath, host, { ...hostPreference, roundId })
   assert.equal(saved.stage, 'genres')
   assert.deepEqual(saved.round?.myPreference, hostPreference)
   assert.equal(saved.round?.participants.filter(participant => participant.submitted).length, 1)
   assert.deepEqual((await room('GET', path, host)).round?.myPreference, hostPreference)
   assert.equal((await room('GET', path, guest.token)).round?.myPreference, null)
   assert.equal((await room('GET', path)).round, null)
-  await expectError('PREFERENCES_LOCKED', request('PUT', preferencePath, host, guestPreference))
+  await expectError('PREFERENCES_LOCKED', request('PUT', preferencePath, host, { ...guestPreference, roundId }))
 })
 
 test('concurrent submissions publish one identical ordered list with ten distinct movies', async () => {
-  const { host, guests: [guest], path, started } = await prepareRound(1)
+  const { host, guests: [guest], path, started, roundId } = await prepareRound(1)
   const preferencePath = `${path}/preferences`
   const hostSocket = connect(started.code, host)
   try {
     await connected(hostSocket)
     const changed = change(hostSocket)
     await Promise.all([
-      room('PUT', preferencePath, host, hostPreference),
-      room('PUT', preferencePath, guest.token, guestPreference),
-      room('PUT', preferencePath, guest.token, guestPreference),
+      room('PUT', preferencePath, host, { ...hostPreference, roundId }),
+      room('PUT', preferencePath, guest.token, { ...guestPreference, roundId }),
+      room('PUT', preferencePath, guest.token, { ...guestPreference, roundId }),
     ])
     assert((await changed).revision > started.revision)
     const [hostView, guestView] = await Promise.all([room('GET', path, host), room('GET', path, guest.token)])
@@ -342,7 +457,9 @@ test('concurrent submissions publish one identical ordered list with ten distinc
     assert.deepEqual(guestView.round.movies, hostView.round.movies)
     assert.equal(guestView.round.expanded, hostView.round.expanded)
     assert.deepEqual(guestView.round.myPreference, guestPreference)
-    const retry = await room('PUT', preferencePath, host, { ...hostPreference, genres: [...hostPreference.genres].reverse() })
+    const retry = await room('PUT', preferencePath, host, {
+      ...hostPreference, genres: [...hostPreference.genres].reverse(), roundId,
+    })
     assert.equal(retry.revision, hostView.revision)
     assert.deepEqual(retry.round?.movies, hostView.round.movies)
     assert.equal((await room('POST', `${path}/start`, host)).roundId, started.roundId)
@@ -357,27 +474,27 @@ test('concurrent submissions publish one identical ordered list with ten distinc
 })
 
 test('only the host can remove an unsubmitted guest while preserving two active members', async () => {
-  const { host, guests: [first, second], path } = await prepareRound(2)
+  const { host, guests: [first, second], path, roundId } = await prepareRound(2)
   const participantPath = (id: string) => `${path}/round-participants/${id}`
-  await expectError('HOST_ONLY', request('DELETE', participantPath(second.id), first.token))
-  const removed = await room('DELETE', participantPath(second.id), host)
+  await expectError('HOST_ONLY', request('DELETE', participantPath(second.id), first.token, { roundId }))
+  await expectError('INVALID_INPUT', request('DELETE', participantPath(second.id), host))
+  const removed = await room('DELETE', participantPath(second.id), host, { roundId })
   assert.equal(removed.round?.participants.filter(participant => !participant.removed).length, 2)
-  assert.equal((await room('DELETE', participantPath(second.id), host)).revision, removed.revision)
-  await expectError('NOT_ENOUGH_PARTICIPANTS', request('DELETE', participantPath(first.id), host))
+  assert.equal((await room('DELETE', participantPath(second.id), host, { roundId })).revision, removed.revision)
+  await expectError('NOT_ENOUGH_PARTICIPANTS', request('DELETE', participantPath(first.id), host, { roundId }))
   const removedView = await room('GET', path, second.token)
   assert.equal(removedView.round?.viewerRemoved, true)
   assert.deepEqual(removedView.round?.participants, [])
   assert.deepEqual(removedView.round?.movies, [])
-  await expectError('PARTICIPANT_REMOVED', request('PUT', `${path}/preferences`, second.token, guestPreference))
+  await expectError('PARTICIPANT_REMOVED', request('PUT', `${path}/preferences`, second.token, { ...guestPreference, roundId }))
 })
 
 test('removing the last unsubmitted guest releases the shared list for the remaining members', async () => {
-  const { host, guests: [ready, pending], path } = await prepareRound(2)
-  await room('PUT', `${path}/preferences`, host, hostPreference)
-  const waiting = await room('PUT', `${path}/preferences`, ready.token, guestPreference)
+  const { host, guests: [ready, pending], path, roundId } = await prepareRound(2)
+  await room('PUT', `${path}/preferences`, host, { ...hostPreference, roundId })
+  const waiting = await room('PUT', `${path}/preferences`, ready.token, { ...guestPreference, roundId })
   assert.equal(waiting.stage, 'genres')
-  await expectError('PARTICIPANT_NOT_REMOVABLE', request('DELETE', `${path}/round-participants/${ready.id}`, host))
-  const list = await room('DELETE', `${path}/round-participants/${pending.id}`, host)
+  const list = await room('DELETE', `${path}/round-participants/${pending.id}`, host, { roundId })
   assert.equal(list.stage, 'movies')
   assert.equal(list.round?.movies.length, 10)
   assert.deepEqual((await room('GET', path, ready.token)).round?.movies, list.round?.movies)
@@ -388,10 +505,10 @@ async function openVoting(
   preferences = [hostPreference, guestPreference],
   removeGuest = false,
 ) {
-  const { host, guests: [guest, removed], path } = await prepareRound(removeGuest ? 2 : 1)
-  if (removed) await room('DELETE', `${path}/round-participants/${removed.id}`, host)
-  await room('PUT', `${path}/preferences`, host, preferences[0])
-  const list = await room('PUT', `${path}/preferences`, guest.token, preferences[1])
+  const { host, guests: [guest, removed], path, roundId } = await prepareRound(removeGuest ? 2 : 1)
+  if (removed) await room('DELETE', `${path}/round-participants/${removed.id}`, host, { roundId })
+  await room('PUT', `${path}/preferences`, host, { ...preferences[0], roundId })
+  const list = await room('PUT', `${path}/preferences`, guest.token, { ...preferences[1], roundId })
   assert(list.round && list.roundId)
   return {
     host, guest, removed, path, code: list.code, roundId: list.roundId,
@@ -410,8 +527,8 @@ test('persists an ordered vote once under concurrent retries and returns the fir
     const [notification, retries] = await Promise.all([
       change(hostSocket),
       Promise.all([
-        room('PUT', votePath(first.id), host, { vote: 'seen' }),
-        room('PUT', votePath(first.id), host, { vote: 'seen' }),
+        room('PUT', votePath(first.id), host, { vote: 'seen', roundId }),
+        room('PUT', votePath(first.id), host, { vote: 'seen', roundId }),
       ]),
     ])
     assert.strictEqual(notification.revision, revision + 1)
@@ -426,8 +543,8 @@ test('persists an ordered vote once under concurrent retries and returns the fir
     assert.equal((await room('GET', path)).round, null)
 
     const race = await Promise.all([
-      request('PUT', votePath(second.id), host, { vote: 'watch' }),
-      request('PUT', votePath(second.id), host, { vote: 'skip' }),
+      request('PUT', votePath(second.id), host, { vote: 'watch', roundId }),
+      request('PUT', votePath(second.id), host, { vote: 'skip', roundId }),
     ])
     assert.deepEqual(race.map(({ status }) => status).sort(), [200, 409])
     assert.equal(race.find(({ status }) => status === 409)?.body.code, 'VOTE_CONFLICT')
@@ -441,40 +558,43 @@ test('persists an ordered vote once under concurrent retries and returns the fir
 })
 
 test('restricts votes to valid choices by active members for the current frozen movie', async () => {
-  const { host: waitingHost, path: waitingPath } = await prepareRound(1)
-  const { host, guest, removed, path, movies, revision, votePath } = await openVoting(undefined, true)
+  const { host: waitingHost, path: waitingPath, roundId: waitingRoundId } = await prepareRound(1)
+  const { host, guest, removed, path, movies, revision, roundId, votePath } = await openVoting(undefined, true)
   const other = await openVoting([
     { genres: ['animation'], familiarity: 'any' },
     { genres: ['animation'], familiarity: 'any' },
   ])
   const otherMovie = other.movies.find(movie => !movies.some(selected => selected.id === movie.id))
   assert(otherMovie)
-  const vote = { vote: 'watch' }
+  const vote = { vote: 'watch', roundId }
   const firstPath = votePath(movies[0].id)
-  await expectError('VOTING_NOT_OPEN', request('PUT', `${waitingPath}/votes/${movies[0].id}`, waitingHost, vote))
+  await expectError('VOTING_NOT_OPEN', request('PUT', `${waitingPath}/votes/${movies[0].id}`, waitingHost, {
+    ...vote, roundId: waitingRoundId,
+  }))
   await expectError('AUTH_REQUIRED', request('PUT', firstPath, undefined, vote))
   await expectError('AUTH_REQUIRED', request('PUT', firstPath, other.host, vote))
   await expectError('PARTICIPANT_REMOVED', request('PUT', firstPath, removed.token, vote))
   for (const body of [{}, { vote: 'unknown' }, { vote: ['watch'] }, { vote: 'constructor' }]) {
-    await expectError('INVALID_INPUT', request('PUT', firstPath, host, body))
+    await expectError('INVALID_INPUT', request('PUT', firstPath, host, { ...body, roundId }))
   }
+  await expectError('INVALID_INPUT', request('PUT', firstPath, host, { vote: vote.vote }))
   await expectError('MOVIE_NOT_IN_ROUND', request('PUT', votePath(otherMovie.id), host, vote))
   await expectError('VOTE_OUT_OF_ORDER', request('PUT', votePath(movies[1].id), host, vote))
-  await expectError('PARTICIPANT_NOT_REMOVABLE', request('DELETE', `${path}/round-participants/${guest.id}`, host))
+  await expectError('NOT_ENOUGH_PARTICIPANTS', request('DELETE', `${path}/round-participants/${guest.id}`, host, { roundId }))
   assert.equal((await room('GET', path, host)).revision, revision)
   assert.equal((await room('GET', path, removed.token)).round?.voting, null)
 })
 
 test('shares results once every active ballot is complete', async () => {
-  const { host, guest, removed, path, code, movies, votePath } = await openVoting(undefined, true)
+  const { host, guest, removed, path, code, movies, roundId, votePath } = await openVoting(undefined, true)
   const [first, second] = movies
   const last = movies.at(-1)!
   assert.equal((await room('GET', path, host)).round?.result, null)
   for (const movie of movies.slice(0, -1)) {
-    const saved = await room('PUT', votePath(movie.id), host, { vote: movie === first ? 'watch' : 'seen' })
+    const saved = await room('PUT', votePath(movie.id), host, { vote: movie === first ? 'watch' : 'seen', roundId })
     assert.equal(saved.round?.voting?.completed, 0)
   }
-  const finished = await room('PUT', votePath(last.id), host, { vote: 'seen' })
+  const finished = await room('PUT', votePath(last.id), host, { vote: 'seen', roundId })
   assert.deepEqual(finished.round?.voting, { nextMovieId: null, completed: 1, total: 2 })
   assert.equal(finished.round?.result, null)
   const waiting = await room('GET', path, guest.token)
@@ -482,7 +602,7 @@ test('shares results once every active ballot is complete', async () => {
   assert.equal(waiting.round?.result, null)
 
   for (const movie of movies.slice(0, -1)) {
-    await room('PUT', votePath(movie.id), guest.token, { vote: movie === second ? 'maybe' : 'skip' })
+    await room('PUT', votePath(movie.id), guest.token, { vote: movie === second ? 'maybe' : 'skip', roundId })
   }
   const hostSocket = connect(code, host)
   const guestSocket = connect(code, guest.token)
@@ -490,7 +610,7 @@ test('shares results once every active ballot is complete', async () => {
   try {
     await Promise.all([connected(hostSocket), connected(guestSocket)])
     const notifications = Promise.all([change(hostSocket), change(guestSocket)])
-    finalVote = await room('PUT', votePath(last.id), guest.token, { vote: 'skip' })
+    finalVote = await room('PUT', votePath(last.id), guest.token, { vote: 'skip', roundId })
     assert.deepEqual(await notifications, [{ revision: finalVote.revision }, { revision: finalVote.revision }])
   } finally {
     hostSocket.disconnect()
@@ -518,8 +638,8 @@ test('shares results once every active ballot is complete', async () => {
   })
   assert.deepEqual(finalVote.round?.result, latest.round?.result)
   assert.deepEqual(await room('GET', path, guest.token), finalVote)
-  assert.deepEqual(await room('PUT', votePath(last.id), guest.token, { vote: 'skip' }), finalVote)
-  await expectError('VOTE_CONFLICT', request('PUT', votePath(first.id), host, { vote: 'maybe' }))
+  assert.deepEqual(await room('PUT', votePath(last.id), guest.token, { vote: 'skip', roundId }), finalVote)
+  await expectError('VOTE_CONFLICT', request('PUT', votePath(first.id), host, { vote: 'maybe', roundId }))
 
   assert.equal((await room('GET', path)).round, null)
   assert.equal((await room('GET', path, removed.token)).round?.result, null)
@@ -625,7 +745,7 @@ test('upgrades existing rounds and opens voting on an already frozen movie list'
     const saved = await fetch(`${url}/preferences`, {
       method: 'PUT',
       headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(hostPreference),
+      body: JSON.stringify({ ...hostPreference, roundId }),
     })
     assert.equal(saved.status, 200)
     assert.deepEqual((await saved.json()).round.myPreference, hostPreference)
@@ -643,7 +763,7 @@ test('upgrades existing rounds and opens voting on an already frozen movie list'
     const votedResponse = await fetch(`${frozenUrl}/votes/${frozenMovies[0].id}`, {
       method: 'PUT',
       headers: { ...frozenHeaders, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ vote: 'watch' }),
+      body: JSON.stringify({ vote: 'watch', roundId: frozenRoundId }),
     })
     assert.equal(votedResponse.status, 200)
     const voted: RoomSnapshot = await votedResponse.json()
@@ -745,11 +865,11 @@ test('queues only the frozen films after the last preference and lets voting beg
     } })
     await enrichingApp.listen(0, '127.0.0.1')
     baseUrl = await enrichingApp.getUrl()
-    const { host, guests: [guest], path } = await prepareRound(1)
+    const { host, guests: [guest], path, roundId } = await prepareRound(1)
     const preference = { genres: ['crime', 'scifi', 'romance'], familiarity: 'known' }
-    await room('PUT', `${path}/preferences`, host, preference)
+    await room('PUT', `${path}/preferences`, host, { ...preference, roundId })
     assert.deepEqual(requested, [])
-    const snapshot = await room('PUT', `${path}/preferences`, guest.token, preference)
+    const snapshot = await room('PUT', `${path}/preferences`, guest.token, { ...preference, roundId })
     const selected = snapshot.round!.movies.map(movie => movie.id)
     assert.equal(selected.length, 10)
     assert.deepEqual(new Set(selected), new Set(Array.from({ length: 10 }, (_, n) => `enrichment-test-${n + 1}`)))
@@ -759,7 +879,7 @@ test('queues only the frozen films after the last preference and lets voting beg
     assert.equal(initial['enrichment-test-2'].pending, true)
     assert.equal(snapshot.round?.metadata?.['enrichment-test-1']?.imdbRating, 8.2)
     assert.equal(snapshot.round?.metadata?.['enrichment-test-2']?.pending, true)
-    await room('PUT', `${path}/votes/${selected[0]}`, host, { vote: 'watch' })
+    await room('PUT', `${path}/votes/${selected[0]}`, host, { vote: 'watch', roundId })
     release()
     let enriched = initial
     for (let attempt = 0; attempt < 80 && Object.values(enriched).some(movie => (movie as { pending?: boolean }).pending); attempt++) {

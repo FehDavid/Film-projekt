@@ -131,6 +131,8 @@
 .participant-actions, .participant-list li > .button { margin-inline-start: auto; }
 .participant-list li .button { min-height: 44px; padding-inline: 0.5rem; font-size: 0.85rem; text-align: center; }
 .participant-tag { margin-inline-start: auto; color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
+.participant-choice { display: inline-flex; align-items: center; gap: 0.55rem; min-height: 44px; cursor: pointer; }
+.participant-choice input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
 
 .round-progress { margin-top: 1.75rem; }
 .round-progress .lobby-heading { flex-wrap: wrap; margin-top: 0; }
@@ -297,8 +299,6 @@
   text-align: center;
 }
 
-.vote-check { visibility: hidden; }
-
 @media (hover: hover) {
   .vote-button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 0.2em; }
 }
@@ -389,8 +389,9 @@
   .voting { padding-top: 0.375rem; }
   .voting .flow-header, .voting .progress { margin-bottom: 0.5rem; }
   .voting .flow-header h1 { font-size: 2.2rem; }
+  .voting .progress { scroll-margin-top: 0.5rem; }
   .movie-card { border-top: 2px solid var(--accent); }
-  .movie-poster { width: min(100% - 1.5rem, 15rem); margin: 0.75rem auto 0; }
+  .movie-poster { width: min(100% - 1.5rem, 15rem, 36svh); margin: 0.75rem auto 0; }
   .movie-copy { padding: 0.75rem; }
   .movie-copy h2 { font-size: clamp(1.9rem, 7vw, 2.45rem); }
   .vote-button { min-height: 48px; }

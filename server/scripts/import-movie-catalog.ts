@@ -1,18 +1,13 @@
-import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import { catalogExclusions } from '../../shared/catalog-exclusions.js'
 import { bundledMovieImdbId, catalogTarget } from '../../shared/movie-catalog-policy.js'
 import { makePool } from '../src/database.js'
 import { catalogCoverage, firstCatalogYear, selectCatalogMovies, type CatalogImportMovie } from '../src/movie-catalog-import.js'
-import { applyMovieCatalog, readMovieCatalog, validateMovieCatalog } from '../src/movie-catalog-refresh.js'
+import { applyMovieCatalog, catalogFingerprint, readMovieCatalog, validateMovieCatalog } from '../src/movie-catalog-refresh.js'
 import { catalogBindingsWithReleaseEvidence, fetchCatalogSnapshot, wikidataEndpoint, type CatalogSnapshot } from '../src/movie-catalog-wikidata.js'
 
 type ReviewedSnapshot = CatalogSnapshot & { preview?: { before: string; selection: string } }
-
-function fingerprint(movies: readonly CatalogImportMovie[]): string {
-  return createHash('sha256').update(JSON.stringify(movies)).digest('hex')
-}
 
 async function readSnapshot(path: string): Promise<ReviewedSnapshot> {
   const saved = JSON.parse(await readFile(path, 'utf8')) as Partial<ReviewedSnapshot> | null
@@ -83,7 +78,7 @@ async function main(): Promise<void> {
       throw new Error('The export is missing release-year evidence for selected titles. Create a fresh export.')
     }
     validateMovieCatalog(movies)
-    const preview = { before: fingerprint(before), selection: fingerprint(movies) }
+    const preview = { before: catalogFingerprint(before), selection: catalogFingerprint(movies) }
 
     if (values['dry-run']) {
       if (values.output) await writeFile(values.output, JSON.stringify({ ...snapshot, preview }), { flag: 'wx' })

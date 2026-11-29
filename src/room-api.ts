@@ -6,6 +6,7 @@ type StorageArea = 'localStorage' | 'sessionStorage'
 const fallbackTokens = new Map<string, string>()
 const pendingCreateKey = 'ma-nalam-film:pending-room-create'
 const roomKey = (code: string) => `ma-nalam-film:room:${code}`
+const roomRequestTimeout = 8000
 
 export class RoomError extends Error {
   readonly code: RoomErrorCode
@@ -59,16 +60,18 @@ async function requestRoom(
   path: string,
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   token: string | null,
-  body?: { nickname: string } | Preference | { vote: Vote },
+  body?: { nickname: string } | { participantIds: string[]; revision: number }
+    | { roundId: string } | (Preference & { roundId: string }) | { roundId: string; vote: Vote },
   signal?: AbortSignal,
 ): Promise<RoomSnapshot> {
   const headers = new Headers()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
+  const timeout = AbortSignal.timeout(roomRequestTimeout)
 
   try {
     const response = await fetch(path, {
-      method, headers, signal, cache: 'no-store',
+      method, headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, cache: 'no-store',
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     const data = await response.json()
@@ -92,28 +95,32 @@ export async function getRoom(code: string, token: string | null, signal?: Abort
   return requestRoom(roomPath(code), 'GET', token, undefined, signal)
 }
 
-export async function joinRoom(code: string, nickname: string) {
+export async function joinRoom(code: string, nickname: string, signal?: AbortSignal) {
   const path = roomPath(code)
   const token = pendingToken('localStorage', roomKey(code))
-  return requestRoom(`${path}/join`, 'POST', token, { nickname })
+  return requestRoom(`${path}/join`, 'POST', token, { nickname }, signal)
 }
 
-export async function setRoomNickname(code: string, token: string, nickname: string) {
-  return requestRoom(`${roomPath(code)}/me`, 'PATCH', token, { nickname })
+export async function setRoomNickname(code: string, token: string, nickname: string, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/me`, 'PATCH', token, { nickname }, signal)
 }
 
-export async function startRoom(code: string, token: string) {
-  return requestRoom(`${roomPath(code)}/start`, 'POST', token)
+export async function startRoom(code: string, token: string, participantIds: string[], revision: number, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/start`, 'POST', token, { participantIds, revision }, signal)
 }
 
-export async function submitRoomPreference(code: string, token: string, preference: Preference) {
-  return requestRoom(`${roomPath(code)}/preferences`, 'PUT', token, preference)
+export async function restartRoom(code: string, token: string, roundId: string, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/restart`, 'POST', token, { roundId }, signal)
 }
 
-export async function submitRoomVote(code: string, token: string, movieId: string, vote: Vote) {
-  return requestRoom(`${roomPath(code)}/votes/${encodeURIComponent(movieId)}`, 'PUT', token, { vote })
+export async function submitRoomPreference(code: string, token: string, roundId: string, preference: Preference, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/preferences`, 'PUT', token, { ...preference, roundId }, signal)
 }
 
-export async function removeRoundParticipant(code: string, token: string, participantId: string) {
-  return requestRoom(`${roomPath(code)}/round-participants/${encodeURIComponent(participantId)}`, 'DELETE', token)
+export async function submitRoomVote(code: string, token: string, roundId: string, movieId: string, vote: Vote, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/votes/${encodeURIComponent(movieId)}`, 'PUT', token, { roundId, vote }, signal)
+}
+
+export async function removeRoundParticipant(code: string, token: string, roundId: string, participantId: string, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/round-participants/${encodeURIComponent(participantId)}`, 'DELETE', token, { roundId }, signal)
 }

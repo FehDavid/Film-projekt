@@ -1,6 +1,14 @@
+import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import { catalogTarget, isCatalogMovieEligible, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
 import { catalogCoverage, type CatalogImportMovie } from './movie-catalog-import.js'
+
+export function catalogFingerprint(movies: readonly CatalogImportMovie[]): string {
+  const structure = movies.map(({ id, imdbId, title, year, duration, genres, familiarity }) => ({
+    id, imdbId, title, year, duration, genres, familiarity,
+  })).sort((a, b) => a.id.localeCompare(b.id))
+  return createHash('sha256').update(JSON.stringify(structure)).digest('hex')
+}
 
 export function validateMovieCatalog(movies: readonly CatalogImportMovie[], target = catalogTarget, minimum = minimumGenreCoverage): void {
   const imdbIds = new Set(movies.map(movie => movie.imdbId))
@@ -37,8 +45,10 @@ export async function applyMovieCatalog(
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
+    // The metadata worker locks a job before updating its catalog row.
+    await client.query('LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE')
     await client.query('LOCK TABLE film_app.movie_catalog IN SHARE ROW EXCLUSIVE MODE')
-    if (JSON.stringify(await readMovieCatalog(client)) !== JSON.stringify(before)) {
+    if (catalogFingerprint(await readMovieCatalog(client)) !== catalogFingerprint(before)) {
       throw new Error('The database catalog changed during the import. Run the preview again.')
     }
     const { rowCount: updated } = await client.query(`
@@ -50,12 +60,9 @@ export async function applyMovieCatalog(
       )
       ON CONFLICT (imdb_id) DO UPDATE SET
         title = EXCLUDED.title, year = EXCLUDED.year, duration = EXCLUDED.duration,
-        genres = EXCLUDED.genres, familiarity = EXCLUDED.familiarity,
-        synopsis = CASE WHEN nullif(btrim(saved.synopsis), '') IS NOT NULL
-          THEN saved.synopsis ELSE EXCLUDED.synopsis END
-      WHERE (saved.title, saved.year, saved.duration, saved.genres, saved.familiarity, saved.synopsis)
-        IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.year, EXCLUDED.duration, EXCLUDED.genres, EXCLUDED.familiarity,
-          CASE WHEN nullif(btrim(saved.synopsis), '') IS NOT NULL THEN saved.synopsis ELSE EXCLUDED.synopsis END)
+        genres = EXCLUDED.genres, familiarity = EXCLUDED.familiarity
+      WHERE (saved.title, saved.year, saved.duration, saved.genres, saved.familiarity)
+        IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.year, EXCLUDED.duration, EXCLUDED.genres, EXCLUDED.familiarity)
     `, [JSON.stringify(movies)])
     const { rowCount: removed } = await client.query('DELETE FROM film_app.movie_catalog WHERE NOT (imdb_id = ANY($1::text[]))', [movies.map(movie => movie.imdbId)])
     await client.query('COMMIT')

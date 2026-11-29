@@ -14,6 +14,12 @@ export interface RoomParticipant {
 export interface RoundParticipant extends RoomParticipant {
   submitted: boolean
   removed: boolean
+  voteCompleted: boolean
+}
+
+export interface StartRoomRequest {
+  participantIds: string[]
+  revision: number
 }
 
 export interface RoundSnapshot {
@@ -48,6 +54,7 @@ export type RoomErrorCode =
   | 'ROOM_NOT_FOUND'
   | 'ROOM_FULL'
   | 'ROOM_STARTED'
+  | 'ROOM_CHANGED'
   | 'HOST_ONLY'
   | 'NOT_ENOUGH_PARTICIPANTS'
   | 'ROUND_NOT_STARTED'

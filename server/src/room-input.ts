@@ -1,6 +1,6 @@
 import { HttpException, HttpStatus } from '@nestjs/common'
 import { createHash } from 'node:crypto'
-import type { RoomErrorCode } from '../../shared/rooms.js'
+import type { RoomErrorCode, StartRoomRequest } from '../../shared/rooms.js'
 import { genres } from '../../src/catalog.js'
 import type { Genre, Preference } from '../../src/catalog.js'
 import type { Vote } from '../../src/results.js'
@@ -11,6 +11,7 @@ const statusByCode: Record<RoomErrorCode, HttpStatus> = {
   ROOM_NOT_FOUND: HttpStatus.NOT_FOUND,
   ROOM_FULL: HttpStatus.CONFLICT,
   ROOM_STARTED: HttpStatus.CONFLICT,
+  ROOM_CHANGED: HttpStatus.CONFLICT,
   HOST_ONLY: HttpStatus.FORBIDDEN,
   NOT_ENOUGH_PARTICIPANTS: HttpStatus.CONFLICT,
   ROUND_NOT_STARTED: HttpStatus.CONFLICT,
@@ -77,11 +78,30 @@ export function readPreference(body: unknown): Preference {
   return { genres: normalized, familiarity }
 }
 
-export function readParticipantId(value: string): string {
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+export function readParticipantId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
     throw new RoomError('INVALID_INPUT')
   }
   return value.toLowerCase()
+}
+
+export function readRoundId(body: unknown): string {
+  return readParticipantId(body && typeof body === 'object' && 'roundId' in body ? body.roundId : null)
+}
+
+export function readStartRoom(body: unknown): StartRoomRequest | null {
+  if (body === undefined) return null
+  if (!body || typeof body !== 'object' || !('participantIds' in body) || !('revision' in body)) {
+    throw new RoomError('INVALID_INPUT')
+  }
+  const { participantIds, revision } = body
+  if (!Array.isArray(participantIds) || participantIds.length > 9 ||
+      typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+    throw new RoomError('INVALID_INPUT')
+  }
+  const ids = participantIds.map(readParticipantId)
+  if (new Set(ids).size !== ids.length) throw new RoomError('INVALID_INPUT')
+  return { participantIds: ids, revision }
 }
 
 export function readVote(body: unknown): Vote {

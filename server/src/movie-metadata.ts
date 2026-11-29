@@ -3,6 +3,7 @@ import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { MovieMetadata, MovieMetadataById } from '../../shared/movie-metadata.js'
+import { saveCatalogEvidence } from './movie-catalog-quality.js'
 import { requestReelDbMetadata, writeMovieMetadata } from './movie-metadata-sync.js'
 
 const cacheTtl = "interval '30 days'"
@@ -170,7 +171,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
       const { rows: [movie] } = await db.query<QueuedMovie>(`SELECT j.movie_id, c.imdb_id, j.attempts, j.round_priority,
           m.updated_at >= now() - ${cacheTtl} AND (
             nullif(btrim(c.synopsis), '') IS NOT NULL OR c.synopsis_source IS NOT NULL
-            OR c.synopsis_issue IS NOT NULL OR NOT $2::boolean) AS warm,
+            OR c.synopsis_issue IS NOT NULL OR (NOT $2::boolean AND c.synopsis_recovery_status IS DISTINCT FROM 'queued')) AS warm,
           ceil(extract(epoch FROM GREATEST(j.available_at, j.leased_until) - clock_timestamp()) * 1000)::float8 AS wait_ms
         FROM film_app.movie_metadata_jobs j
         JOIN film_app.movie_catalog c ON c.id = j.movie_id
@@ -178,6 +179,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
         WHERE j.attempts < $1
         ORDER BY (GREATEST(j.available_at, j.leased_until) <= now()) DESC,
           CASE WHEN GREATEST(j.available_at, j.leased_until) <= now() THEN j.round_priority ELSE false END DESC,
+          CASE WHEN GREATEST(j.available_at, j.leased_until) <= now() THEN c.synopsis_recovery_pilot ELSE false END DESC,
           GREATEST(j.available_at, j.leased_until), j.movie_id
         LIMIT 1 FOR UPDATE OF j`, [maxAttempts, this.prefillCatalog])
       if (!movie || movie.wait_ms > 0) return { waitMs: movie?.wait_ms ?? null }
@@ -212,6 +214,9 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
   private async complete({ movie, token }: Claim, result: ReelDbResult): Promise<void> {
     const { movie_id, imdb_id, attempts } = movie
     const status = result.kind === 'request-error' ? result.status : undefined
+    const plot = result.kind === 'title' ? result.plot : null
+    const evidence = result.kind === 'title' && (result.evidence.genres?.length || result.evidence.duration !== null)
+      ? result.evidence : null
     let values: MovieMetadata | undefined
     if (status === 404 || status === 410) {
       values = { posterUrl: null, imdbRating: null }
@@ -221,18 +226,18 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
     }
 
     await this.inTransaction(async db => {
-      if (values) {
-        const removed = await db.query('DELETE FROM film_app.movie_metadata_jobs WHERE movie_id = $1 AND lease_token = $2',
-          [movie_id, token])
-        if (removed.rowCount) {
-          await writeMovieMetadata(db, movie_id, imdb_id, values)
-          const plot = result.kind === 'title' ? result.plot : null
-          await db.query(`UPDATE film_app.movie_catalog
-            SET synopsis_source = $3, synopsis_issue = CASE WHEN $3::text IS NULL THEN 'missing-source' END
-            WHERE id = $1 AND imdb_id = $2 AND nullif(btrim(synopsis), '') IS NULL
-              AND synopsis_source IS NULL AND synopsis_issue IS NULL`, [movie_id, imdb_id, plot])
-        }
-        return
+      if (values || plot || evidence) {
+        const claimed = await db.query(values
+          ? 'DELETE FROM film_app.movie_metadata_jobs WHERE movie_id = $1 AND lease_token = $2'
+          : 'SELECT 1 FROM film_app.movie_metadata_jobs WHERE movie_id = $1 AND lease_token = $2 FOR UPDATE', [movie_id, token])
+        if (!claimed.rowCount) return
+        if (values) await writeMovieMetadata(db, movie_id, imdb_id, values)
+        if (evidence) await saveCatalogEvidence(db, movie_id, imdb_id, evidence)
+        if (values || plot) await db.query(`UPDATE film_app.movie_catalog
+          SET synopsis_source = $3, synopsis_issue = CASE WHEN $3::text IS NULL THEN 'missing-source' END
+          WHERE id = $1 AND imdb_id = $2 AND nullif(btrim(synopsis), '') IS NULL AND synopsis_source IS NULL
+            AND (synopsis_issue IS NULL OR ($3::text IS NOT NULL AND synopsis_issue IN ('missing-source', 'source-lookup-failed')))`, [movie_id, imdb_id, plot])
+        if (values) return
       }
 
       let cooldown = 0
@@ -243,11 +248,17 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
           GREATEST(cooldown_until, clock_timestamp() + $1::double precision * interval '1 millisecond') WHERE singleton`,
         [cooldown])
       }
-      const delay = attempts + 1 >= maxAttempts ? dayMs : 10_000 * (attempts + 1)
-      await db.query(`UPDATE film_app.movie_metadata_jobs SET attempts = attempts + 1,
+      const exhausted = attempts + 1 >= maxAttempts
+      const delay = exhausted ? dayMs : 10_000 * (attempts + 1)
+      const updated = await db.query(`UPDATE film_app.movie_metadata_jobs SET attempts = attempts + 1,
         available_at = clock_timestamp() + $3::double precision * interval '1 millisecond',
         lease_token = NULL, leased_until = NULL WHERE movie_id = $1 AND lease_token = $2`,
       [movie_id, token, Math.max(delay, cooldown)])
+      if (updated.rowCount && exhausted) {
+        await db.query(`UPDATE film_app.movie_catalog SET synopsis_issue = 'source-lookup-failed'
+          WHERE id = $1 AND imdb_id = $2 AND synopsis_recovery_status = 'queued'
+            AND nullif(btrim(synopsis), '') IS NULL AND synopsis_source IS NULL AND synopsis_issue IS NULL`, [movie_id, imdb_id])
+      }
     })
   }
 

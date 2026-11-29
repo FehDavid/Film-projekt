@@ -15,12 +15,14 @@ async function bootstrap(): Promise<void> {
   pool.on('error', () => logger.error('An idle database connection was lost.'))
 
   try {
-    await pool.query(`SELECT 1 FROM film_app.rooms CROSS JOIN film_app.round_movies
+    await pool.query(`SELECT 1 FROM film_app.rooms CROSS JOIN film_app.rounds CROSS JOIN film_app.round_movies
       CROSS JOIN film_app.round_votes CROSS JOIN film_app.movie_catalog
       CROSS JOIN film_app.solo_movie_rounds CROSS JOIN film_app.movie_metadata
       CROSS JOIN film_app.movie_metadata_jobs CROSS JOIN film_app.reeldb_request_gate
-      CROSS JOIN film_app.reeldb_requests WHERE movie_metadata_jobs.round_priority
-        AND movie_catalog.synopsis_source IS NULL LIMIT 0`).catch(() => {
+      CROSS JOIN film_app.reeldb_requests CROSS JOIN film_app.movie_catalog_evidence
+      CROSS JOIN film_app.movie_synopsis_provider_gate WHERE movie_metadata_jobs.round_priority
+        AND rounds.superseded_at IS NULL AND movie_catalog.synopsis_attempts = 0
+        AND movie_catalog.synopsis_recovery_status IS NULL LIMIT 0`).catch(() => {
       throw new Error('Could not verify the room database. Check the connection and run the migrations.')
     })
     const { rows: [database] } = await pool.query<{ server_encoding: string }>('SHOW server_encoding')
