@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common'
 import { createApp } from './app.js'
 import { makePool } from './database.js'
+import { readSynopsisConfig } from './movie-synopsis.js'
 
 const logger = new Logger('RoomServer')
 
@@ -29,11 +30,15 @@ async function bootstrap(): Promise<void> {
     if (database.server_encoding !== 'UTF8') {
       throw new Error('The room database must use UTF-8 encoding to store movie titles and descriptions.')
     }
-    const synopsisKey = process.env.OPENAI_API_KEY?.trim()
+    const synopsis = readSynopsisConfig(process.env)
+    if (synopsis?.quota) await pool.query('SELECT requested_at FROM film_app.gemini_synopsis_requests LIMIT 0').catch(() => {
+      throw new Error('Could not verify Gemini quota storage. Run the database migrations.')
+    })
+    if (!synopsis && (process.env.GEMINI_API_KEY?.trim() || process.env.GEMINI_SYNOPSIS_BACKFILL?.trim())) {
+      logger.warn('Gemini synopsis generation is disabled. Confirm the Free tier and configure its request limits.')
+    }
     const app = await createApp({ pool, publicOrigin, reeldbApiKey: process.env.REELDB_API_KEY?.trim(),
-      prefillCatalog: true, synopsis: synopsisKey ? {
-        apiKey: synopsisKey, model: process.env.MOVIE_SYNOPSIS_MODEL?.trim() || 'gpt-4.1-mini',
-      } : undefined })
+      prefillCatalog: true, synopsis })
     app.enableShutdownHooks()
     await app.listen(port, '127.0.0.1')
     app.getHttpServer().once('close', () => { void pool.end() })

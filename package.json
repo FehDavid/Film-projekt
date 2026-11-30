@@ -17,7 +17,7 @@
     "movies:catalog:audit": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/report-movie-catalog-quality.ts",
     "test:catalog": "tsx --tsconfig server/tsconfig.json --test server/test/movie-catalog-import.test.ts server/test/movie-catalog-wikidata.test.ts",
     "test:rooms": "tsx --tsconfig server/tsconfig.json --test server/test/rooms.test.ts",
-    "test:metadata": "tsx --tsconfig server/tsconfig.json --test --test-concurrency=1 server/test/reeldb-response.test.ts server/test/movie-metadata.test.ts server/test/movie-synopsis.test.ts server/test/movie-catalog-quality.test.ts",
+    "test:metadata": "tsx --tsconfig server/tsconfig.json --test --test-concurrency=1 server/test/reeldb-response.test.ts server/test/movie-metadata.test.ts server/test/movie-synopsis.test.ts server/test/gemini-synopsis-quota.test.ts server/test/movie-catalog-quality.test.ts",
     "test:results": "tsx --tsconfig server/tsconfig.json --test server/test/results.test.ts"
   },
   "dependencies": {

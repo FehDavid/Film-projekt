@@ -33,11 +33,23 @@ Az új körök az 1990-től megjelent filmek közül válogatnak. A korhatár ö
 
 A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlban add meg `REELDB_API_KEY` néven. A 007-es migráció alkalmazása után a szerver a katalógus hiányzó adatait háttérben tölti be. A szavazási körök címei elsőbbséget kapnak, a már eltárolt poszterlinkeket és IMDb-pontszámokat pedig a kör adataival együtt küldi el a szerver. [ReelDB](https://reeldb.io/)
 
-Az `OPENAI_API_KEY` opcionális. Akkor add meg a szerver `server/.env` fájljában, ha a hiányzó magyar filmleírásokat automatikusan szeretnéd elkészíteni és ellenőrizni. A szavazás, a már mentett leírások, a poszterek és az IMDb-pontszámok e nélkül is működnek. Újraindítás után a háttérfolyamat az elérhető ReelDB-forrásból készít rövid szöveget, majd külön modellhívással ellenőrzi. A `MOVIE_SYNOPSIS_MODEL` alapértéke `gpt-4.1-mini`.
-
-Az `npm.cmd run movies:synopsis:report` megmutatja a lefedettséget, a sor állapotát és a még pótlandó címeket. A 009-es migráció a korábban forrás nélkül maradt címeket megjelöli helyreállításra. A `npm.cmd run movies:synopsis:recover -- --dry-run --limit 20` megmutatja a próba címlistáját. A `npm.cmd run movies:synopsis:recover -- --apply --limit 20` a ReelDB háttérsorába helyezi őket. Ha a riportban a `recoveryPilot.ready` értéke `true`, a `npm.cmd run movies:synopsis:recover -- --apply --remaining` sorba helyezi a többi érintett címet. A kvóta és a szavazási körök elsőbbsége a feldolgozáskor is érvényesül. Az ellenőrzésen fennakadt leírás az IMDb-azonosító alapján pótolható a `film_app.movie_catalog.synopsis` mezőben.
-
 Az `npm.cmd run movies:catalog:audit` a 010-es migráció után olvasási módban listázza a műfaj- és játékidőeltéréseket, valamint a hiányzó adatokat. A riport a korábban lekért, IMDb-azonosítóval egyeztetett ReelDB-adatokat használja. A javítási pontok állapota a [javítási tervben](docs/javitasi-terv.md) követhető.
+
+## Filmleírások pótlása a Gemini ingyenes keretében
+
+1. Ellenőrizd, hogy a `GEMINI_API_KEY` kulcshoz tartozó projekt **Free tier** besorolású, és a Cloud Billing ki van kapcsolva. Ezt a projektet a futás alatt csak a pótlás használja, mert a Gemini a kvótát projektenként méri. A `server/.env` fájlban állítsd a `GEMINI_SYNOPSIS_FREE_TIER` értékét `true`-ra. A `GEMINI_SYNOPSIS_RPM` és a `GEMINI_SYNOPSIS_RPD` mezőbe a modellhez kijelzett perces és napi kéréslimitet írd. A `GEMINI_SYNOPSIS_MODEL` alapértéke `gemini-3.5-flash-lite`. [Google AI Studio](https://aistudio.google.com/apikey) · [Gemini-kvóták](https://aistudio.google.com/rate-limit)
+2. Alkalmazd a 011-es migrációt az `npm.cmd run db:migrate` paranccsal. A feldolgozó a megadott kvóták 80%-át használja lefelé kerekítve, percenként legalább egy kéréssel. Az így kapott napi keretnek legalább két kérést kell engednie. Az adatbázis a szerver újraindítása után is nyilvántartja a kéréseket.
+3. Indítsd újra a szervert `GEMINI_SYNOPSIS_BACKFILL=pilot` beállítással. A `pilot` az alapértelmezés. A meglévő 20 próbacím állapotát az `npm.cmd run movies:synopsis:report` paranccsal követheted. Új katalógusnál az első próba listáját az `npm.cmd run movies:synopsis:recover -- --dry-run --limit 20` mutatja, a `--apply --limit 20` pedig sorba állítja a forráslekéréseket.
+4. Ha a riportban mind a 20 próbacím `complete` állapotú, és öt elkészült leírást összevetettél a forrással, ellenőrizd a fennmaradó listát, majd állítsd sorba az érintett filmeket. Állítsd a `GEMINI_SYNOPSIS_BACKFILL` értékét `all`-ra, és indítsd újra a szervert.
+
+   ```powershell
+   npm.cmd run movies:synopsis:recover -- --dry-run --remaining
+   npm.cmd run movies:synopsis:recover -- --apply --remaining
+   ```
+
+A Gemini legfeljebb öt filmhez kér írást és ellenőrzést két API-hívásban. Az IMDb-azonosítóval egyező, jóváhagyott szövegek az üres leírásmezőkbe kerülnek. A hibás válaszokat a feldolgozó címenként próbálja újra. A tartósan forrás nélkül maradt címek leírása hivatalos forrás alapján pótolható a `film_app.movie_catalog.synopsis` mezőben.
+
+A `GEMINI_API_KEY` megadása esetén a generálás érvényes Gemini-beállításokkal indul. Külön OpenAI-konfigurációhoz az `OPENAI_API_KEY` és a `MOVIE_SYNOPSIS_MODEL` tartozik, utóbbi alapértéke `gpt-4.1-mini`. A szavazás, a mentett leírások, a poszterek és az IMDb-pontszámok kulcs nélkül is elérhetők.
 
 ## Két eszközös próba helyi hálózaton
 

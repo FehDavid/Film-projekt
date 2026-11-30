@@ -9,9 +9,10 @@ import { after, before, beforeEach, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
-import { generateSynopsis } from '../src/movie-synopsis.js'
+import { generateSynopsis, processMovieSynopsis, readSynopsisConfig } from '../src/movie-synopsis.js'
 
 const config = { apiKey: 'test', model: 'test' }
+const gemini = { provider: 'gemini', apiKey: 'gemini-test', model: 'gemini-3.5-flash-lite' } as const
 const draft = 'Egy hacker titokzatos uzenetet kap.'
 const movie = { imdb_id: 'tt0133093', title: 'Matrix', year: 1999, synopsis_source: 'A hacker gets a strange message.' }
 let cluster: EmbeddedPostgres | undefined
@@ -21,6 +22,10 @@ let runtime: Pool
 
 function providerReply(text: string, status = 'completed'): Response {
   return Response.json({ status, output: [{ type: 'message', status, content: [{ type: 'output_text', text }] }] })
+}
+
+function geminiReply(text: string): Response {
+  return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }] })
 }
 
 async function availablePort(): Promise<number> {
@@ -50,7 +55,7 @@ before(async () => {
 })
 
 beforeEach(async () => {
-  await owner.query('DELETE FROM film_app.movie_catalog')
+  await owner.query('DELETE FROM film_app.movie_catalog; TRUNCATE film_app.gemini_synopsis_requests')
 })
 
 after(async () => {
@@ -78,6 +83,118 @@ test('rejects an incomplete draft before asking the verifier to approve it', asy
     return providerReply(++calls === 1 ? draft : 'PASS', calls === 1 ? 'incomplete' : 'completed')
   }))
   assert.equal(calls, 1)
+})
+
+test('Gemini writes and checks a synopsis using the source and its visible response text', async () => {
+  let calls = 0
+  const synopsis = await generateSynopsis(movie, gemini, new AbortController().signal, async (url, options) => {
+    assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent')
+    assert.equal(new Headers(options?.headers).get('x-goog-api-key'), gemini.apiKey)
+    const request = JSON.parse(String(options?.body))
+    const input = JSON.parse(request.contents[0].parts[0].text)
+    assert.equal(input.plot, movie.synopsis_source)
+    assert.equal(input.draft, ++calls === 1 ? undefined : draft)
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [
+      { thought: true, text: 'Internal thought' }, { text: calls === 1 ? draft : 'PASS' },
+    ] } }] })
+  })
+  assert.equal(calls, 2)
+  assert.equal(synopsis, draft)
+})
+
+test('Gemini discards text that was cut off before completion', async () => {
+  let calls = 0
+  await assert.rejects(generateSynopsis(movie, gemini, new AbortController().signal, async () => {
+    calls++
+    return Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: draft }] } }] })
+  }), /incomplete text/)
+  assert.equal(calls, 1)
+})
+
+test('only enables Gemini after free-tier confirmation and uses 80% of its verified request limits', () => {
+  const env = { GEMINI_API_KEY: 'gemini-test', OPENAI_API_KEY: 'openai-test',
+    GEMINI_SYNOPSIS_RPM: '10', GEMINI_SYNOPSIS_RPD: '250' }
+  assert.equal(readSynopsisConfig(env), undefined)
+  assert.equal(readSynopsisConfig({ ...env, GEMINI_SYNOPSIS_FREE_TIER: 'true', GEMINI_SYNOPSIS_RPD: '2' }), undefined)
+  assert.equal(readSynopsisConfig({ OPENAI_API_KEY: 'openai-test', GEMINI_SYNOPSIS_BACKFILL: 'all' }), undefined)
+  assert.deepEqual(readSynopsisConfig({ ...env, GEMINI_SYNOPSIS_FREE_TIER: 'true' }), {
+    ...gemini, pilotOnly: true, quota: { requestsPerMinute: 8, requestsPerDay: 200 },
+  })
+  assert.equal(readSynopsisConfig({ ...env, GEMINI_SYNOPSIS_FREE_TIER: 'true', GEMINI_SYNOPSIS_BACKFILL: 'all' })?.pilotOnly, false)
+})
+
+test('publishes only matched and verified Gemini batch rows and retries invalid titles individually', async () => {
+  const quota = { requestsPerMinute: 10, requestsPerDay: 4 }
+  const signal = new AbortController().signal
+  await owner.query(`INSERT INTO film_app.movie_catalog
+      (id, imdb_id, title, year, genres, familiarity, synopsis_source, synopsis_recovery_status, synopsis_recovery_pilot)
+    SELECT ordinal::text, 'tt' || lpad(ordinal::text, 7, '0'), 'Title', 2010, ARRAY['drama'], 'known',
+      'Plot', 'queued', ordinal <> 0 FROM generate_series(0, 5) AS ordinal`)
+  let calls = 0
+  const draftFor = (number: number) => `${draft} ${number}`
+  const step = await processMovieSynopsis(runtime, { ...gemini, quota, pilotOnly: true }, signal, async (_url, options) => {
+    const body = JSON.parse(String(options?.body))
+    const input = JSON.parse(body.contents[0].parts[0].text)
+    const ids = input.map((entry: { imdb_id: string }) => entry.imdb_id)
+    assert.equal(body.generationConfig.responseMimeType, 'application/json')
+    if (++calls === 1) {
+      assert.deepEqual(ids, ['tt0000001', 'tt0000002', 'tt0000003', 'tt0000004', 'tt0000005'])
+      return geminiReply(JSON.stringify([
+        { imdb_id: ids[4], synopsis: draftFor(5) }, { imdb_id: ids[0], synopsis: draftFor(1) },
+        { imdb_id: ids[1], synopsis: draftFor(2) }, { imdb_id: ids[1], synopsis: draftFor(3) },
+        { imdb_id: ids[2], synopsis: '<invalid>' }, { imdb_id: ids[3], synopsis: draftFor(4) },
+        { imdb_id: 'tt9999999', synopsis: draft },
+      ]))
+    }
+    assert.deepEqual(ids, ['tt0000001', 'tt0000004', 'tt0000005'])
+    assert.deepEqual(input.map((entry: { draft: string }) => entry.draft), [draftFor(1), draftFor(4), draftFor(5)])
+    await owner.query("UPDATE film_app.movie_catalog SET synopsis = 'Manual text.' WHERE id = '5'")
+    return geminiReply(JSON.stringify([
+      { imdb_id: ids[2], verdict: 'PASS' }, { imdb_id: ids[0], verdict: 'PASS' }, { imdb_id: ids[1], verdict: 'FAIL' },
+    ]))
+  })
+  assert.equal(step.kind, 'worked')
+  assert.equal(calls, 2)
+  assert.deepEqual((await owner.query(`SELECT id, synopsis, synopsis_attempts FROM film_app.movie_catalog ORDER BY id`)).rows, [
+    { id: '0', synopsis: null, synopsis_attempts: 0 },
+    { id: '1', synopsis: draftFor(1), synopsis_attempts: 1 },
+    { id: '2', synopsis: null, synopsis_attempts: 1 },
+    { id: '3', synopsis: null, synopsis_attempts: 1 },
+    { id: '4', synopsis: null, synopsis_attempts: 1 },
+    { id: '5', synopsis: 'Manual text.', synopsis_attempts: 0 },
+  ])
+  await owner.query("UPDATE film_app.movie_catalog SET synopsis_next_attempt_at = now() WHERE id = '2'")
+  await processMovieSynopsis(runtime, { ...gemini, quota, pilotOnly: true }, signal, async (_url, options) => {
+    const body = JSON.parse(String(options?.body))
+    const input = JSON.parse(body.contents[0].parts[0].text)
+    assert.equal(Array.isArray(input), false)
+    return geminiReply(++calls === 3 ? draft : 'PASS')
+  })
+  assert.equal(calls, 4)
+  assert.equal((await owner.query("SELECT synopsis FROM film_app.movie_catalog WHERE id = '2'")).rows[0].synopsis, draft)
+  assert.equal((await owner.query('SELECT count(*)::int AS requests FROM film_app.gemini_synopsis_requests')).rows[0].requests, 4)
+  await owner.query("UPDATE film_app.movie_catalog SET synopsis_next_attempt_at = now() WHERE id = '3'")
+  const exhausted = await processMovieSynopsis(runtime, { ...gemini, quota, pilotOnly: true }, signal, async () => {
+    calls++
+    return geminiReply('SKIP')
+  })
+  assert.equal(exhausted.kind, 'idle')
+  assert(exhausted.waitMs > 0)
+  assert.equal(calls, 4)
+})
+
+test('Gemini pauses the queue for a model configuration error without consuming attempts', async () => {
+  const { processMovieSynopsis } = await import('../src/movie-synopsis.js')
+  await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity, synopsis_source)
+    VALUES ('a', 'tt0000001', 'Title', 2010, ARRAY['drama'], 'known', 'Plot')`)
+  try {
+    const result = await processMovieSynopsis(runtime, gemini, new AbortController().signal, async () =>
+      new Response(null, { status: 404 }))
+    assert.equal(result.kind, 'provider-paused')
+    assert.equal((await owner.query('SELECT synopsis_attempts FROM film_app.movie_catalog')).rows[0].synopsis_attempts, 0)
+  } finally {
+    await owner.query("UPDATE film_app.movie_synopsis_provider_gate SET cooldown_until = '-infinity'")
+  }
 })
 
 test('allows subsequent titles to publish during a retry and retires the failing title after three attempts', async () => {

@@ -5,7 +5,7 @@ import { HttpAdapterHost, NestFactory } from '@nestjs/core'
 import type { Pool } from 'pg'
 import { CatalogController } from './catalog.controller.js'
 import { MovieMetadataController, MovieMetadataStore } from './movie-metadata.js'
-import { MovieSynopsisWorker } from './movie-synopsis.js'
+import { MovieSynopsisWorker, type SynopsisConfig } from './movie-synopsis.js'
 import { RoomEvents } from './room-events.js'
 import { RoomError } from './room-input.js'
 import { Rooms } from './rooms.js'
@@ -41,7 +41,7 @@ export async function createApp({ pool, publicOrigin, reeldbApiKey, metadataFetc
   reeldbApiKey?: string
   metadataFetch?: typeof fetch
   prefillCatalog?: boolean
-  synopsis?: { apiKey: string; model: string }
+  synopsis?: SynopsisConfig
 }): Promise<INestApplication> {
   const origin = new URL(publicOrigin)
   if (origin.protocol !== 'http:' && origin.protocol !== 'https:') {
