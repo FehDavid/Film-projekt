@@ -8,7 +8,7 @@ A lista fontossági sorrendben követi a jóváhagyott javításokat. Állapotok
 | 2. Félbehagyott társas kör | Kritikus | Ellenőrizve | A szobatesztek lefedik a félbehagyó vendég kihagyását, az új kört ugyanazzal a meghívóval és a késve beérkező régi szavazat elutasítását. |
 | 3. Katalógusimport és háttérfeldolgozás | Magas | Ellenőrizve | A párhuzamos írás és import helyi PostgreSQL-en lefutott. A közben elkészült vagy kézzel törölt leírás állapota megmaradt. Szerkezeti változás új próbaimportot igényelt. |
 | 4. Szobakapcsolat és hálózati várakozás | Magas | Ellenőrizve | Két elkülönített Chrome-munkamenet követte a szobát Socket.IO nélkül. Az elveszett válasz után helyreállt a felület, és egyetlen szavazat íródott. A várakozó filmadatok lekérése fokozatosan ritkult. |
-| 5. Leírásgenerálás és adatpótlás | Magas | Folyamatban | A 20 címes próbakör kész, a tömeges pótlás fut. Az utolsó visszaellenőrzéskor 169/2000 leírás szerepelt a Supabase-ben. |
+| 5. Leírásgenerálás és adatpótlás | Magas | Folyamatban | A 20 címes próbakör kész, a tömeges pótlás fut. A december 1-jei 16:18-as visszaellenőrzéskor 763/2000 leírás szerepelt a Supabase-ben. |
 | 6. Újraválogatás és mobil filmkártya | Közepes | Ellenőrizve | Chrome-ban, 360 × 640 képpontos nézetben a következő kártya címe látható és fókuszba kerül. A szerver nélküli új lista legalább egy új filmet adott. |
 | 7. Kódtakarítás | Alacsony | Ellenőrizve | A tesztek az aktív feldolgozót és a válaszbeolvasót fedik. A rejtett pipa és a fölösleges stílusok kikerültek. A buildbe egyetlen 3,3 KB-os böngészőfül-ikon kerül. |
 | 8. Katalógus-minőségriport | Megelőzés | Ellenőrizve | A riportteszt jelzi az IMDb-azonosító alapján talált hiányzó Animáció címkét, a hiányzó játékidőt és a kézi ellenőrzést. Az éles riport elérhető, a forrásadatok a következő ReelDB-lekérésekkel érkeznek. |
@@ -22,7 +22,9 @@ A lista fontossági sorrendben követi a jóváhagyott javításokat. Állapotok
 - Az éles próba a `gemini-3.5-flash-lite` modellel sikerült. A *Kate és Leopold* (`tt0035423`) leírása megjelent a Supabase-ben. A kész leírások száma 57-ről 58-ra nőtt.
 - Az öt korábban sikertelen ReelDB-cím kézi leírást kapott. A Supabase-ből mind az öt szöveg ékezethelyesen visszaolvasható, a kész leírások száma 63-ra nőtt.
 - A gyorsított pótlás a megerősített Gemini **Free tier** projekten fut. Az AI Studio 15 percenkénti és 500 napi kérést mutat, a feldolgozó ebből 12, illetve 400 kérést használhat. A próba lezárása után 1 752 ReelDB-forráslekérés került sorba. A szerver `all` módban fut. A lezáráshoz 2000 mentett leírás és egy új szavazási körben ellenőrzött filmkártya kell. [Beállítási útmutató](../README.md#filmleírások-pótlása-a-gemini-ingyenes-keretében)
-- Az utolsó visszaellenőrzéskor 169 leírás kész, 1 522 cím ReelDB-forrásra, 246 generálásra és 63 egyedi újrapróbálkozásra várt. Egy friss egyéni kör API-válaszában megjelent a *Mad Max – A harag útja* mentett leírása.
+- Egy friss egyéni kör API-válaszában megjelent a *Mad Max – A harag útja* mentett leírása.
+- 2026. december 1-jén újraindult a szerver és hat kézi pótlás került a Supabase-be. A visszaellenőrzéskor 693 leírás kész, 1 049 cím ReelDB-forrásra, 254 egyedi Gemini-újrapróbálkozásra és 4 kézi ellenőrzésre várt. A következő ReelDB-hely 19:51 körül szabadul fel budapesti idő szerint.
+- A 16:18-as riportban 763 leírás kész. 1 049 cím ReelDB-forrásra, 132 egyedi Gemini-újrapróbálkozásra, 56 kézi ellenőrzésre várt. A szerver futott, a Gemini-naplóban 260 mai kérés és 12-es percenkénti csúcs szerepelt.
 
 ### A kézzel pótolt leírások forrásai
 
@@ -31,3 +33,19 @@ A lista fontossági sorrendben követi a jóváhagyott javításokat. Állapotok
 - *George Harrison: Living in the Material World* (`tt1113829`). [George Harrison hivatalos oldala](https://www.georgeharrison.com/george-harrison-documentary-and-book-announced/)
 - *A berlini Farkasok* (`tt1210018`). [Ziegler Film](https://www.ziegler-film.com/produktionen/tv/die-woelfe)
 - *Neverland elhagyása* (`tt9573980`). [Channel 4](https://www.channel4.com/press/news/channel-4-and-hbo-air-leaving-neverland-wt)
+- *Nővér – feleség* (`tt0317731`). [Israel Film Archive](https://jfc.org.il/en/movie/81858-2/) · [New Fund for Cinema and Television](https://nfct.org.il/en/movies/sister-wife/)
+
+## A biztonsági audit javításai
+
+| Sorrend | Javítás | Állapot | Ellenőrzés |
+| --- | --- | --- | --- |
+| 1 | HTTPS és WSS egy domainen | Helyben ellenőrizve | A Caddy érvényesíti a konfigurációt. A HTTPS, a WSS és a polling helyi proxytesztje sikeres. Az éles domain és DNS beállítása hátravan. |
+| 2 | Forgalomkorlátozás | Ellenőrizve | A létrehozás, a csatlakozás és az új Socket.IO-kapcsolatok korlátozottak. Túllépéskor `429` és `Retry-After` érkezik. |
+| 3 | Lejárat és adatkezelés | Helyben ellenőrizve | A 012-es migráció 24 órás lejáratot és takarítást ad. Az adatkezelési szöveg a súgóban olvasható. A Supabase-migráció hátravan. |
+| 4 | Kilépés és újracsatlakozás | Ellenőrizve | A folyamatban lévő körben az utolsó jelenlétjelzéstől indul az 5 perc. A tesztekben a lezárt eredmény és a leadott szavazat megmaradt. |
+| 5 | Kérések, válaszok és hibák kezelése | Ellenőrizve | A REST-bemenet és a Socket.IO-kapcsolat hitelesítési adatai ellenőrzöttek. A kliens hibás válasznál újrapróbálást kínál. |
+| 6 | Szerveroldali munkamenet | Ellenőrizve | A szerver adja ki a tokent. Azonos idempotenciakulccsal megismételt létrehozás vagy csatlakozás ugyanazt a munkamenetet adja vissza. |
+| 7 | A kör lezárása és a szoba törlése | Ellenőrizve | A tesztek szerint csak a házigazda jogosult rájuk. Törléskor az aktív Socket.IO-kapcsolatok lezárulnak. |
+| 8 | Hibanaplózás és riasztás | Helyben ellenőrizve | A szűrt napló és a riasztási küszöb tesztje sikeres. A külső webhook címének beállítása és kézbesítési próbája hátravan. |
+
+Az éles beállítások az [élesítési útmutatóban](../deploy/README.md) szerepelnek.

@@ -2,7 +2,7 @@ import type { Movie, Preference } from '../src/catalog.js'
 import type { RoundResult } from '../src/results.js'
 import type { MovieMetadataById } from './movie-metadata.js'
 
-export type RoomStage = 'lobby' | 'genres' | 'movies'
+export type RoomStage = 'lobby' | 'genres' | 'movies' | 'closed'
 export type RoomRole = 'host' | 'guest'
 
 export interface RoomParticipant {
@@ -18,7 +18,7 @@ export interface RoundParticipant extends RoomParticipant {
 }
 
 export interface StartRoomRequest {
-  participantIds: string[]
+  participantIds?: string[]
   revision: number
 }
 
@@ -66,4 +66,5 @@ export type RoomErrorCode =
   | 'VOTE_OUT_OF_ORDER'
   | 'VOTE_CONFLICT'
   | 'TOKEN_CONFLICT'
+  | 'RATE_LIMITED'
   | 'SERVICE_UNAVAILABLE'

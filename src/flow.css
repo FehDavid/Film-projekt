@@ -131,8 +131,6 @@
 .participant-actions, .participant-list li > .button { margin-inline-start: auto; }
 .participant-list li .button { min-height: 44px; padding-inline: 0.5rem; font-size: 0.85rem; text-align: center; }
 .participant-tag { margin-inline-start: auto; color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
-.participant-choice { display: inline-flex; align-items: center; gap: 0.55rem; min-height: 44px; cursor: pointer; }
-.participant-choice input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
 
 .round-progress { margin-top: 1.75rem; }
 .round-progress .lobby-heading { flex-wrap: wrap; margin-top: 0; }
@@ -401,6 +399,7 @@
 @media (min-width: 37rem) {
   .choice-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .movie-card { grid-template-columns: clamp(11rem, 22vw, 14rem) minmax(0, 1fr); }
+  .movie-copy { align-self: stretch; contain: size; overflow: auto; scrollbar-gutter: stable; }
   .result-card { padding: 1.35rem; }
   .result-counts, .vote-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }

@@ -1,14 +1,19 @@
-import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put } from '@nestjs/common'
-import { bearerHash, readNickname, readParticipantId, readPreference, readRoundId, readStartRoom, readVote, roomCode } from './room-input.js'
+import { Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put } from '@nestjs/common'
+import { EmptyRoomBody, NicknameBody, RoomBody, RoundActionBody, RoundPreferenceBody, StartRoomBody, VoteBody } from './room-dto.js'
+import { bearerHash, readMovieId, readNickname, readParticipantId, readPreference, readRoundId, readStartRoom,
+  readVote, roomCode, tokenHash } from './room-input.js'
+import { RoomSessions } from './room-sessions.js'
 import { Rooms } from './rooms.js'
 
 @Controller('api/rooms')
 export class RoomsController {
-  constructor(@Inject(Rooms) private readonly rooms: Rooms) {}
+  constructor(@Inject(Rooms) private readonly rooms: Rooms, @Inject(RoomSessions) private readonly sessions: RoomSessions) {}
 
   @Post()
-  create(@Headers('authorization') authorization?: string) {
-    return this.rooms.create(bearerHash(authorization))
+  @Header('Cache-Control', 'no-store')
+  async create(@Headers('idempotency-key') idempotencyKey: string | undefined, @RoomBody(EmptyRoomBody) _body: EmptyRoomBody) {
+    const token = this.sessions.issue('create', idempotencyKey)
+    return { room: await this.rooms.create(tokenHash(token)), token }
   }
 
   @Get(':code')
@@ -19,29 +24,56 @@ export class RoomsController {
 
   @Post(':code/join')
   @HttpCode(200)
-  join(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
-    return this.rooms.join(roomCode(code), bearerHash(authorization), readNickname(body))
+  @Header('Cache-Control', 'no-store')
+  async join(@Param('code') code: string, @Headers('idempotency-key') idempotencyKey: string | undefined, @RoomBody(NicknameBody) body: NicknameBody) {
+    const roomId = roomCode(code)
+    const token = this.sessions.issue(`join:${roomId}`, idempotencyKey)
+    return { room: await this.rooms.join(roomId, tokenHash(token), readNickname(body)), token }
   }
 
   @Patch(':code/me')
-  rename(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+  rename(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(NicknameBody) body: NicknameBody) {
     return this.rooms.rename(roomCode(code), bearerHash(authorization), readNickname(body))
   }
 
   @Post(':code/start')
   @HttpCode(200)
-  start(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+  start(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(StartRoomBody) body: StartRoomBody) {
     return this.rooms.start(roomCode(code), bearerHash(authorization), readStartRoom(body))
   }
 
   @Post(':code/restart')
   @HttpCode(200)
-  restart(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+  restart(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(RoundActionBody) body: RoundActionBody) {
     return this.rooms.restart(roomCode(code), bearerHash(authorization), readRoundId(body))
   }
 
+  @Post(':code/presence')
+  @HttpCode(204)
+  presence(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(EmptyRoomBody) _body: EmptyRoomBody) {
+    return this.rooms.touchPresence(roomCode(code), bearerHash(authorization))
+  }
+
+  @Post(':code/leave')
+  @HttpCode(204)
+  leave(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(EmptyRoomBody) _body: EmptyRoomBody) {
+    return this.rooms.leave(roomCode(code), bearerHash(authorization))
+  }
+
+  @Post(':code/close')
+  @HttpCode(200)
+  close(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(RoundActionBody) body: RoundActionBody) {
+    return this.rooms.closeRound(roomCode(code), bearerHash(authorization), readRoundId(body))
+  }
+
+  @Delete(':code')
+  @HttpCode(204)
+  delete(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(EmptyRoomBody) _body: EmptyRoomBody) {
+    return this.rooms.deleteRoom(roomCode(code), bearerHash(authorization))
+  }
+
   @Put(':code/preferences')
-  submitPreference(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @Body() body: unknown) {
+  submitPreference(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(RoundPreferenceBody) body: RoundPreferenceBody) {
     return this.rooms.submitPreference(roomCode(code), bearerHash(authorization), readRoundId(body), readPreference(body))
   }
 
@@ -50,9 +82,9 @@ export class RoomsController {
     @Param('code') code: string,
     @Param('movieId') movieId: string,
     @Headers('authorization') authorization: string | undefined,
-    @Body() body: unknown,
+    @RoomBody(VoteBody) body: VoteBody,
   ) {
-    return this.rooms.submitVote(roomCode(code), bearerHash(authorization), readRoundId(body), movieId, readVote(body))
+    return this.rooms.submitVote(roomCode(code), bearerHash(authorization), readRoundId(body), readMovieId(movieId), readVote(body))
   }
 
   @Delete(':code/round-participants/:participantId')
@@ -60,7 +92,7 @@ export class RoomsController {
     @Param('code') code: string,
     @Headers('authorization') authorization: string | undefined,
     @Param('participantId') participantId: string,
-    @Body() body: unknown,
+    @RoomBody(RoundActionBody) body: RoundActionBody,
   ) {
     return this.rooms.removeRoundParticipant(roomCode(code), bearerHash(authorization), readRoundId(body), readParticipantId(participantId))
   }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { io } from 'socket.io-client'
 import type { RoomSnapshot } from '../shared/rooms'
-import { getRoom, RoomError } from './room-api'
+import { getRoom, pingRoomPresence, RoomError } from './room-api'
 
 export type TerminalRoomError = 'AUTH_REQUIRED' | 'ROOM_NOT_FOUND'
 
@@ -11,6 +11,7 @@ export function terminalRoomError(error: unknown): TerminalRoomError | undefined
 
 const pollDelay = 2500
 const maxRetryDelay = 30_000
+const heartbeatDelay = 60_000
 
 export function useRoomUpdates(
   code: string, token: string | null, enabled: boolean,
@@ -31,6 +32,27 @@ export function useRoomUpdates(
     let retryDelay = pollDelay
     let socketRetryDelay = pollDelay
     let socketRetryAt = 0
+    let heartbeatInFlight = false
+
+    function reportTerminal(error: unknown) {
+      const terminal = terminalRoomError(error)
+      if (!terminal || lifetime.signal.aborted) return false
+      lifetime.abort()
+      onTerminal(terminal)
+      return true
+    }
+
+    async function heartbeat() {
+      if (!token || lifetime.signal.aborted || heartbeatInFlight) return
+      heartbeatInFlight = true
+      try {
+        await pingRoomPresence(code, token, lifetime.signal)
+      } catch (error) {
+        reportTerminal(error)
+      } finally {
+        heartbeatInFlight = false
+      }
+    }
 
     async function read() {
       clearTimeout(timer)
@@ -51,12 +73,7 @@ export function useRoomUpdates(
         retryDelay = pollDelay
       } catch (error) {
         if (lifetime.signal.aborted) return
-        const terminal = terminalRoomError(error)
-        if (terminal) {
-          lifetime.abort()
-          onTerminal(terminal)
-          return
-        }
+        if (reportTerminal(error)) return
         failed = true
         setHttpUnavailable(true)
       } finally {
@@ -74,6 +91,7 @@ export function useRoomUpdates(
     }
 
     function tick() {
+      if (lifetime.signal.aborted) return
       if (socket && !socket.connected && !socket.active && Date.now() >= socketRetryAt) {
         socketRetryAt = Date.now() + socketRetryDelay
         socketRetryDelay = Math.min(socketRetryDelay * 2, maxRetryDelay)
@@ -96,7 +114,10 @@ export function useRoomUpdates(
 
     function onVisibilityChange() {
       if (document.hidden) clearTimeout(timer)
-      else tick()
+      else {
+        void heartbeat()
+        tick()
+      }
     }
 
     refreshRoom.current = tick
@@ -105,11 +126,14 @@ export function useRoomUpdates(
     socket?.on('disconnect', disconnected)
     socket?.on('connect_error', disconnected)
     document.addEventListener('visibilitychange', onVisibilityChange)
+    const heartbeatTimer = token ? setInterval(heartbeat, heartbeatDelay) : undefined
+    void heartbeat()
     tick()
 
     return () => {
       lifetime.abort()
       clearTimeout(timer)
+      clearInterval(heartbeatTimer)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       socket?.removeAllListeners()
       socket?.disconnect()

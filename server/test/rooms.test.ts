@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, rmdir } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,9 +11,12 @@ import EmbeddedPostgres from 'embedded-postgres'
 import { Client, Pool } from 'pg'
 import { io } from 'socket.io-client'
 import type { RoomErrorCode, RoomSnapshot } from '../../shared/rooms.js'
+import { isRoomSnapshot } from '../../src/room-snapshot.js'
+import { stopTestPostgres } from './stop-test-postgres.js'
 
 const publicOrigin = 'http://127.0.0.1:5173'
 const newToken = () => randomBytes(32).toString('hex')
+const issuedTokens = new Map<string, string>()
 let cluster: EmbeddedPostgres | undefined
 let workingDir: string | undefined
 let pool: Pool | undefined
@@ -57,8 +60,7 @@ before(async () => {
 after(async () => {
   await app?.close()
   await pool?.end()
-  if (cluster) await cluster.stop()
-  if (workingDir) await rmdir(workingDir).catch(() => {})
+  await stopTestPostgres(cluster, workingDir)
 })
 
 function availablePort() {
@@ -78,18 +80,32 @@ function availablePort() {
 
 async function request(method: string, path: string, token?: string, body?: object) {
   const headers: Record<string, string> = {}
-  if (token) headers.Authorization = `Bearer ${token}`
+  const issuesToken = method === 'POST' && (path === '' || /^\/[^/]+\/join$/.test(path))
+  if (token) {
+    if (issuesToken) headers['Idempotency-Key'] = token
+    else headers.Authorization = `Bearer ${issuedTokens.get(token) ?? token}`
+  }
   if (body) headers['Content-Type'] = 'application/json'
   const response = await fetch(`${baseUrl}/api/rooms${path}`, {
     method, headers, body: body && JSON.stringify(body),
   })
-  return { status: response.status, body: await response.json() }
+  const payload = response.status === 204 ? null : await response.json()
+  if (issuesToken && response.ok && token) {
+    assert.match(payload.token, /^[a-f0-9]{64}$/)
+    assert.notEqual(payload.token, token)
+    assert.equal(payload.token, issuedTokens.get(token) ?? payload.token)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    issuedTokens.set(token, payload.token)
+    return { status: response.status, body: payload.room }
+  }
+  return { status: response.status, body: payload }
 }
 
-async function room(method: string, path: string, token?: string, body?: object) {
+async function room(method: string, path: string, token?: string, body?: object): Promise<RoomSnapshot> {
   const response = await request(method, path, token, body)
   assert(response.status >= 200 && response.status < 300, JSON.stringify(response))
-  return response.body as RoomSnapshot
+  assert(isRoomSnapshot(response.body), `Frontend rejected the ${method} ${path} snapshot`)
+  return response.body
 }
 
 async function expectError(code: RoomErrorCode, response: ReturnType<typeof request>) {
@@ -116,6 +132,53 @@ test('creates an invite before the host names themselves and retries return the 
   }))
   await expectError('ROOM_NOT_FOUND', request('GET', '/unknown-test-room-code'))
   await expectError('AUTH_REQUIRED', request('GET', `/${first.code}`, newToken()))
+})
+
+test('validates room input and never accepts the issuance key or extra socket identity fields', async () => {
+  await expectError('INVALID_INPUT', request('POST', ''))
+  const key = newToken()
+  await expectError('INVALID_INPUT', request('POST', '', key, { role: 'host' }))
+  await expectError('INVALID_INPUT', request('POST', '', key, []))
+  const created = await room('POST', '', key)
+  const path = `/${created.code}`
+  await expectError('INVALID_INPUT', request('PATCH', `${path}/me`, key, { nickname: 'Host', role: 'host' }))
+  await expectError('INVALID_INPUT', request('PATCH', `${path}/me`, key, { nickname: 'Control\u202Etext' }))
+  const rejected = await fetch(`${baseUrl}/api/rooms${path}`, { headers: { Authorization: `Bearer ${key}` } })
+  assert.equal(rejected.status, 401)
+  assert.deepEqual(await rejected.json(), { code: 'AUTH_REQUIRED' })
+
+  const socket = connect(created.code, key)
+  socket.auth = { ...socket.auth, role: 'host' }
+  try {
+    await assert.rejects(connected(socket), /AUTH_REQUIRED/)
+  } finally {
+    socket.disconnect()
+  }
+})
+
+test('authorizes lifecycle routes and disconnects room sockets after host deletion', async () => {
+  const { host, guests: [guest], path, roundId } = await prepareRound(1)
+  const code = path.slice(1)
+  const socket = connect(code, guest.token)
+  try {
+    await connected(socket)
+    assert.equal((await request('POST', `${path}/presence`, guest.token)).status, 204)
+    await expectError('HOST_ONLY', request('POST', `${path}/close`, guest.token, { roundId }))
+    await expectError('HOST_ONLY', request('DELETE', path, guest.token))
+    const closed = change(socket)
+    assert.equal((await room('POST', `${path}/close`, host, { roundId })).stage, 'closed')
+    await closed
+    await expectError('PREFERENCES_LOCKED', request('PUT', `${path}/preferences`, guest.token, { ...hostPreference, roundId }))
+    const disconnected = new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for room disconnection')), 3000)
+      socket.once('disconnect', reason => { clearTimeout(timer); resolve(reason) })
+    })
+    assert.equal((await request('DELETE', path, host)).status, 204)
+    assert.equal(await disconnected, 'io server disconnect')
+    await expectError('ROOM_NOT_FOUND', request('GET', path))
+  } finally {
+    socket.disconnect()
+  }
 })
 
 test('limits concurrent joins to nine guests and makes joining idempotent', async () => {
@@ -407,6 +470,21 @@ test('restarts the same invite with a selected roster and rejects writes for its
   await expectError('ROOM_CHANGED', request('PUT', nextVotePath, host, { vote: 'watch', roundId }))
   assert.deepEqual(await room('GET', path, host), nextList)
   await room('PUT', nextVotePath, host, { vote: 'watch', roundId: next.roundId })
+})
+
+test('starts a restarted round with every guest using only the current lobby revision', async () => {
+  const { host, guests, path, started, roundId } = await prepareRound(2)
+  const lobby = await room('POST', `${path}/restart`, host, { roundId })
+  const lateToken = newToken()
+  const joined = await room('POST', `${path}/join`, lateToken, { nickname: 'Late guest' })
+  await expectError('ROOM_CHANGED', request('POST', `${path}/start`, host, { revision: lobby.revision }))
+  await expectError('HOST_ONLY', request('POST', `${path}/start`, lateToken, { revision: joined.revision }))
+
+  const restarted = await room('POST', `${path}/start`, host, { revision: joined.revision })
+  assert(restarted.roundId && restarted.roundId !== roundId)
+  assert.deepEqual(new Set(restarted.round?.participants.map(({ id }) => id)),
+    new Set([started.viewer!.id, ...guests.map(({ id }) => id), joined.viewer!.id]))
+  assert.equal((await room('GET', path, lateToken)).roundId, restarted.roundId)
 })
 
 test('stores only valid preferences and makes the submitted answers recoverable and private', async () => {
@@ -908,7 +986,7 @@ test('reports migration failure when the runtime credential cannot reach the sch
 
 function connect(code: string, token: string, reconnection = false) {
   return io(baseUrl, {
-    transports: ['websocket'], auth: { code, token },
+    transports: ['websocket'], auth: { code, token: issuedTokens.get(token) ?? token },
     extraHeaders: { Origin: publicOrigin }, reconnection,
     autoConnect: false,
   })

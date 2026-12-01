@@ -1,10 +1,13 @@
-import type { RoomErrorCode, RoomSnapshot } from '../shared/rooms'
+import type { RoomErrorCode, RoomSnapshot, StartRoomRequest } from '../shared/rooms'
 import type { Preference } from './catalog'
 import type { Vote } from './results'
+import { isRecord } from './movie-api'
+import { isRoomSnapshot, readRoomErrorCode } from './room-snapshot'
 
 type StorageArea = 'localStorage' | 'sessionStorage'
 const fallbackTokens = new Map<string, string>()
-const pendingCreateKey = 'ma-nalam-film:pending-room-create'
+const pendingCreateKey = 'ma-nalam-film:pending-room-create:v2'
+const pendingJoinKey = (code: string) => `ma-nalam-film:pending-room-join:${code}`
 const roomKey = (code: string) => `ma-nalam-film:room:${code}`
 const roomRequestTimeout = 8000
 
@@ -37,18 +40,22 @@ function setToken(area: StorageArea, key: string, token: string | null) {
   }
 }
 
-function pendingToken(area: StorageArea, key: string) {
+function idempotencyKey(area: StorageArea, key: string) {
   const saved = getToken(area, key)
   if (saved) return saved
 
   const bytes = crypto.getRandomValues(new Uint8Array(32))
-  const token = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-  setToken(area, key, token)
-  return token
+  const nonce = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  setToken(area, key, nonce)
+  return nonce
 }
 
 export function readRoomToken(code: string) {
   return getToken('localStorage', roomKey(code))
+}
+
+export function forgetRoomToken(code: string) {
+  setToken('localStorage', roomKey(code), null)
 }
 
 function roomPath(code: string) {
@@ -56,15 +63,17 @@ function roomPath(code: string) {
   return `/api/rooms/${code}`
 }
 
-async function requestRoom(
+async function requestRoomData(
   path: string,
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   token: string | null,
-  body?: { nickname: string } | { participantIds: string[]; revision: number }
+  body?: { nickname: string } | StartRoomRequest
     | { roundId: string } | (Preference & { roundId: string }) | { roundId: string; vote: Vote },
   signal?: AbortSignal,
-): Promise<RoomSnapshot> {
+  idempotency?: string,
+): Promise<unknown> {
   const headers = new Headers()
+  if (idempotency) headers.set('Idempotency-Key', idempotency)
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   const timeout = AbortSignal.timeout(roomRequestTimeout)
@@ -74,8 +83,9 @@ async function requestRoom(
       method, headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, cache: 'no-store',
       body: body === undefined ? undefined : JSON.stringify(body),
     })
-    const data = await response.json()
-    if (!response.ok) throw new RoomError(data?.code ?? 'SERVICE_UNAVAILABLE')
+    if (response.status === 204) return undefined
+    const data: unknown = await response.json()
+    if (!response.ok) throw new RoomError(readRoomErrorCode(data))
     return data
   } catch (error) {
     if (error instanceof RoomError || signal?.aborted) throw error
@@ -83,12 +93,31 @@ async function requestRoom(
   }
 }
 
+async function requestRoom(...request: Parameters<typeof requestRoomData>): Promise<RoomSnapshot> {
+  const data = await requestRoomData(...request)
+  if (!isRoomSnapshot(data)) throw new RoomError('SERVICE_UNAVAILABLE')
+  return data
+}
+
+async function requestRoomEmpty(...request: Parameters<typeof requestRoomData>) {
+  if (await requestRoomData(...request) !== undefined) throw new RoomError('SERVICE_UNAVAILABLE')
+}
+
+function saveRoomSession(data: unknown, area: StorageArea, pendingKey: string, code?: string) {
+  if (!isRecord(data) || !isRoomSnapshot(data.room)
+    || (code !== undefined && data.room.code !== code)
+    || typeof data.token !== 'string' || !/^[a-f0-9]{64}$/.test(data.token)) {
+    throw new RoomError('SERVICE_UNAVAILABLE')
+  }
+  setToken('localStorage', roomKey(data.room.code), data.token)
+  setToken(area, pendingKey, null)
+  return data.room
+}
+
 export async function createRoom() {
-  const token = pendingToken('sessionStorage', pendingCreateKey)
-  const room = await requestRoom('/api/rooms', 'POST', token)
-  setToken('localStorage', roomKey(room.code), token)
-  setToken('sessionStorage', pendingCreateKey, null)
-  return room
+  const nonce = idempotencyKey('sessionStorage', pendingCreateKey)
+  const data = await requestRoomData('/api/rooms', 'POST', null, undefined, undefined, nonce)
+  return saveRoomSession(data, 'sessionStorage', pendingCreateKey)
 }
 
 export async function getRoom(code: string, token: string | null, signal?: AbortSignal) {
@@ -97,16 +126,25 @@ export async function getRoom(code: string, token: string | null, signal?: Abort
 
 export async function joinRoom(code: string, nickname: string, signal?: AbortSignal) {
   const path = roomPath(code)
-  const token = pendingToken('localStorage', roomKey(code))
-  return requestRoom(`${path}/join`, 'POST', token, { nickname }, signal)
+  const key = pendingJoinKey(code)
+  const nonce = idempotencyKey('localStorage', key)
+  try {
+    const data = await requestRoomData(`${path}/join`, 'POST', null, { nickname }, signal, nonce)
+    return saveRoomSession(data, 'localStorage', key, code)
+  } catch (error) {
+    if (error instanceof RoomError && error.code === 'AUTH_REQUIRED' && getToken('localStorage', key) === nonce) {
+      setToken('localStorage', key, null)
+    }
+    throw error
+  }
 }
 
 export async function setRoomNickname(code: string, token: string, nickname: string, signal?: AbortSignal) {
   return requestRoom(`${roomPath(code)}/me`, 'PATCH', token, { nickname }, signal)
 }
 
-export async function startRoom(code: string, token: string, participantIds: string[], revision: number, signal?: AbortSignal) {
-  return requestRoom(`${roomPath(code)}/start`, 'POST', token, { participantIds, revision }, signal)
+export async function startRoom(code: string, token: string, revision: number, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/start`, 'POST', token, { revision }, signal)
 }
 
 export async function restartRoom(code: string, token: string, roundId: string, signal?: AbortSignal) {
@@ -123,4 +161,20 @@ export async function submitRoomVote(code: string, token: string, roundId: strin
 
 export async function removeRoundParticipant(code: string, token: string, roundId: string, participantId: string, signal?: AbortSignal) {
   return requestRoom(`${roomPath(code)}/round-participants/${encodeURIComponent(participantId)}`, 'DELETE', token, { roundId }, signal)
+}
+
+export async function pingRoomPresence(code: string, token: string, signal?: AbortSignal) {
+  return requestRoomEmpty(`${roomPath(code)}/presence`, 'POST', token, undefined, signal)
+}
+
+export async function leaveRoom(code: string, token: string, signal?: AbortSignal) {
+  return requestRoomEmpty(`${roomPath(code)}/leave`, 'POST', token, undefined, signal)
+}
+
+export async function closeRoom(code: string, token: string, roundId: string, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/close`, 'POST', token, { roundId }, signal)
+}
+
+export async function deleteRoom(code: string, token: string, signal?: AbortSignal) {
+  return requestRoomEmpty(roomPath(code), 'DELETE', token, undefined, signal)
 }

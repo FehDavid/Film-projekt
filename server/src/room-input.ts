@@ -23,6 +23,7 @@ const statusByCode: Record<RoomErrorCode, HttpStatus> = {
   VOTE_OUT_OF_ORDER: HttpStatus.CONFLICT,
   VOTE_CONFLICT: HttpStatus.CONFLICT,
   TOKEN_CONFLICT: HttpStatus.CONFLICT,
+  RATE_LIMITED: HttpStatus.TOO_MANY_REQUESTS,
   SERVICE_UNAVAILABLE: HttpStatus.SERVICE_UNAVAILABLE,
 }
 
@@ -52,12 +53,23 @@ export function roomCode(code: unknown): string {
   return code
 }
 
+export function readSocketAuth(auth: unknown): { code: string; hash: string } {
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth) || Object.keys(auth).length !== 2
+    || !('code' in auth) || !('token' in auth)) throw new RoomError('AUTH_REQUIRED')
+  return { code: roomCode(auth.code), hash: tokenHash(auth.token) }
+}
+
+export function readMovieId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(value)) throw new RoomError('INVALID_INPUT')
+  return value
+}
+
 export function readNickname(body: unknown): string {
   const value = body && typeof body === 'object' && 'nickname' in body ? body.nickname : null
   if (typeof value !== 'string') throw new RoomError('INVALID_INPUT')
 
-  const nickname = value.trim()
-  if (!nickname || Array.from(nickname).length > 24 || nickname.includes('\0')) {
+  const nickname = value.normalize('NFC').trim()
+  if (!nickname || Array.from(nickname).length > 24 || /[\p{Cc}\p{Cs}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(nickname)) {
     throw new RoomError('INVALID_INPUT')
   }
   return nickname
@@ -91,14 +103,17 @@ export function readRoundId(body: unknown): string {
 
 export function readStartRoom(body: unknown): StartRoomRequest | null {
   if (body === undefined) return null
-  if (!body || typeof body !== 'object' || !('participantIds' in body) || !('revision' in body)) {
+  if (!body || typeof body !== 'object' || !('revision' in body)) {
     throw new RoomError('INVALID_INPUT')
   }
-  const { participantIds, revision } = body
-  if (!Array.isArray(participantIds) || participantIds.length > 9 ||
-      typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+  const { revision } = body
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
     throw new RoomError('INVALID_INPUT')
   }
+  if (!('participantIds' in body) || body.participantIds === undefined) return { revision }
+
+  const { participantIds } = body
+  if (!Array.isArray(participantIds) || participantIds.length > 9) throw new RoomError('INVALID_INPUT')
   const ids = participantIds.map(readParticipantId)
   if (new Set(ids).size !== ids.length) throw new RoomError('INVALID_INPUT')
   return { participantIds: ids, revision }

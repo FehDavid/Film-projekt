@@ -7,15 +7,15 @@ const initialMetadataPollDelay = 400
 const initialMetadataPollWindow = 2000
 const maxMetadataPollDelay = 45_000
 
-function isMovieId(value: unknown): value is string {
+export function isMovieId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 80 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function isMovie(value: unknown): value is Movie {
+export function isMovie(value: unknown): value is Movie {
   if (!isRecord(value)) return false
   const { id, title, year, duration, genres: movieGenres, familiarity, synopsis } = value
   return isMovieId(id)

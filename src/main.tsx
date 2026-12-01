@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction, type ToggleEventHandler } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowLeft, UserRound, X } from 'lucide-react'
 import type { MovieMetadata as ProviderMovieMetadata, MovieMetadataById } from '../shared/movie-metadata'
@@ -7,11 +7,12 @@ import { genres, type Familiarity, type Genre, type Movie, type Preference } fro
 import { requestSoloRound, useRoundMetadata } from './movie-api'
 import { votes, type RankedMovieResult, type RoundResult, type Vote } from './results'
 import {
-  createRoom, getRoom, joinRoom, readRoomToken, removeRoundParticipant, restartRoom, RoomError, setRoomNickname, startRoom,
-  submitRoomPreference, submitRoomVote,
+  closeRoom, createRoom, deleteRoom, forgetRoomToken, getRoom, joinRoom, leaveRoom, readRoomToken,
+  removeRoundParticipant, restartRoom, RoomError, setRoomNickname, startRoom, submitRoomPreference, submitRoomVote,
 } from './room-api'
 import { terminalRoomError, useRoomUpdates, type TerminalRoomError } from './room-updates'
 import { beginVoting, loadSession, newSession, saveSession, type PlayMode, type Session } from './session'
+import { AppErrorBoundary } from './app-error-boundary'
 import '@fontsource/barlow-condensed/latin-700.css'
 import '@fontsource/barlow-condensed/latin-ext-700.css'
 import './styles.css'
@@ -44,6 +45,7 @@ const roomErrors: Record<RoomErrorCode, string> = {
   VOTE_OUT_OF_ORDER: 'A szavazás állapota megváltozott. Frissítjük a szobát.',
   VOTE_CONFLICT: 'Erre a filmre már rögzítettünk egy szavazatot.',
   TOKEN_CONFLICT: 'A csatlakozás nem sikerült. Próbáld meg egy másik böngészőből.',
+  RATE_LIMITED: 'Túl sok kérés érkezett. Várj egy kicsit, majd próbáld újra.',
   SERVICE_UNAVAILABLE: 'A szobaszolgáltatás átmenetileg nem érhető el. Próbáld újra.',
 }
 
@@ -84,6 +86,11 @@ function App() {
     setSession(null)
   }
 
+  function continueSolo() {
+    home()
+    setSession(newSession())
+  }
+
   async function start(mode: PlayMode) {
     setCreateError('')
     if (mode === 'solo') {
@@ -117,7 +124,7 @@ function App() {
         </button>
       </div>
     </header>
-    {room ? <RoomFlow key={room.code} {...room} home={home} onVotingChange={setRoomVoting} />
+    {room ? <RoomFlow key={room.code} {...room} home={home} solo={continueSolo} onVotingChange={setRoomVoting} />
       : session ? <FilmFlow session={session} update={setSession} home={home} />
         : <Home onStart={start} creatingRoom={creatingRoom} error={createError} />}
     <dialog ref={help} aria-labelledby="help-title">
@@ -137,6 +144,12 @@ function App() {
         <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer"><img src="./tmdb-logo.svg" alt="The Movie Database" width="110" /></a>
         <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
         <p>A korábban betöltött IMDb-pontszámok forrása Brian Fritz <a href="https://www.omdbapi.com/" target="_blank" rel="noreferrer">OMDb API-ja</a> is lehet (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a>).</p>
+      </section>
+      <section className="film-sources" aria-labelledby="privacy-title">
+        <h3 id="privacy-title">A társas mód adatai</h3>
+        <p>A szerver a szoba működéséhez tárolja a becenevet, a műfaji és ismertségi választásokat, a szavazatokat és a munkamenet-token hashét. A böngésző a visszatéréshez eltárolja a saját tokenedet. A kör végén a résztvevők láthatják egymás szavazatait a javasolt filmeknél. A szoba adatai 24 óra játéktevékenység nélküli idő után lejárnak, majd törlődnek.</p>
+        <p>A rendszer az IP-címet a kérések gyakoriságának korlátozásához átmenetileg memóriában kezeli. Az éles proxy hozzáférési naplózása ki van kapcsolva.</p>
+        <p>A külső poszterek betöltésekor a böngésző a ReelDB vagy a TMDB képkiszolgálójához kapcsolódik. A képkiszolgáló láthatja a böngésző IP-címét.</p>
       </section>
     </dialog>
   </>
@@ -339,18 +352,19 @@ function VoteControls({ onConfirm, last, saving = false }: { onConfirm: (vote: V
   </>
 }
 
-type RoomAction = 'nickname' | 'start' | 'restart' | 'preference' | 'removal' | 'vote'
-type RoomConfirmation = { kind: 'restart'; roundId: string } |
+type RoomAction = 'nickname' | 'start' | 'restart' | 'preference' | 'removal' | 'vote' | 'close' | 'leave' | 'delete'
+type RoomConfirmation = { kind: 'restart' | 'close'; roundId: string } | { kind: 'leave' | 'delete' } |
   { kind: 'removal'; roundId: string; participantId: string; nickname: string }
 
 interface RoomFlowProps {
   code: string
   initialSnapshot?: RoomSnapshot
   home: () => void
+  solo: () => void
   onVotingChange: (voting: boolean) => void
 }
 
-function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps) {
+function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlowProps) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(initialSnapshot ?? null)
   const [loadError, setLoadError] = useState('')
   const [terminal, setTerminal] = useState<TerminalRoomError>()
@@ -361,7 +375,6 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState<RoomAction | null>(null)
   const [confirmation, setConfirmation] = useState<RoomConfirmation | null>(null)
-  const [excludedGuests, setExcludedGuests] = useState<string[]>([])
   const [nickname, setNickname] = useState('')
   const [preferenceStep, setPreferenceStep] = useState<'genres' | 'familiarity'>('genres')
   const [selectedGenres, setSelectedGenres] = useState<Genre[]>([])
@@ -377,14 +390,14 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
   const round = snapshot?.round
   const roundId = snapshot?.roundId
   const nextMovieId = round?.voting?.nextMovieId
-  const selectedGuests = snapshot?.participants.filter(participant =>
-    participant.role === 'guest' && !excludedGuests.includes(participant.id)) ?? []
+  const hasGuests = snapshot?.participants.some(participant => participant.role === 'guest') ?? false
   const busy = pending !== null || needsSync
   const occupiedSeats = snapshot ? snapshot.participants.length
     + Number(!snapshot.participants.some(participant => participant.role === 'host')) : 0
 
-  let screen: 'loading' | 'unavailable' | 'lobby' | 'invite' | 'started' | 'sittingOut' | 'removed' | 'movies' | 'results' | 'waiting' | 'genres' | 'familiarity' = 'loading'
+  let screen: 'loading' | 'unavailable' | 'lobby' | 'invite' | 'started' | 'sittingOut' | 'removed' | 'movies' | 'results' | 'waiting' | 'genres' | 'familiarity' | 'closed' = 'loading'
   if (terminal) screen = 'unavailable'
+  else if (stage === 'closed') screen = 'closed'
   else if (stage === 'lobby') screen = viewer ? 'lobby' : 'invite'
   else if (snapshot) {
     if (!viewer) screen = 'started'
@@ -424,7 +437,6 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
     setPreferenceStep('genres')
     setSelectedGenres([])
     setFamiliarity(null)
-    setExcludedGuests([])
     setConfirmation(null)
     setActionError(null)
   }, [roundId])
@@ -436,6 +448,7 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
 
     getRoom(code, savedToken, request.signal).catch(error => {
       if (savedToken && error instanceof RoomError && error.code === 'AUTH_REQUIRED') {
+        forgetRoomToken(code)
         return getRoom(code, null, request.signal)
       }
       throw error
@@ -458,8 +471,8 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
   useLayoutEffect(() => onVotingChange(votingInProgress), [onVotingChange, votingInProgress])
 
   async function runRoomAction(
-    action: RoomAction, request: (signal: AbortSignal) => Promise<RoomSnapshot>,
-    applied: (next: RoomSnapshot) => boolean, movieId?: string,
+    action: RoomAction, request: (signal: AbortSignal) => Promise<RoomSnapshot | void>,
+    applied: (next: RoomSnapshot) => boolean = () => false, movieId?: string,
   ) {
     if (!snapshot || busy || terminal || actionInFlight.current) return
     const operation = new AbortController()
@@ -467,9 +480,22 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
     actionInFlight.current = operation
     setPending(action)
     setActionError(null)
+
+    function finishDeparture() {
+      forgetRoomToken(code)
+      home()
+    }
+
+    function handleTerminal(error: TerminalRoomError) {
+      if (action === 'leave' || (action === 'delete' && error === 'ROOM_NOT_FOUND')) finishDeparture()
+      else setTerminal(error)
+    }
+
     try {
       const next = await request(signal)
-      if (!signal.aborted) updateSnapshot(next)
+      if (signal.aborted) return
+      if (next) updateSnapshot(next)
+      else finishDeparture()
     } catch (error) {
       if (signal.aborted) return
       let message = roomErrorMessage(error)
@@ -478,10 +504,11 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
         message = 'Válassz egy–három műfajt, és add meg, mennyire ismert filmet keresel.'
       }
       const terminal = terminalRoomError(error)
-      if (terminal) {
-        setTerminal(terminal)
+      if (terminal && (terminal !== 'AUTH_REQUIRED' || action !== 'nickname' || viewer)) {
+        handleTerminal(terminal)
         return
       }
+      if (terminal === 'AUTH_REQUIRED') message = 'A korábbi csatlakozás lejárt. Próbálj meg újra csatlakozni.'
       if (errorCode === 'SERVICE_UNAVAILABLE') {
         try {
           const next = await getRoom(code, readRoomToken(code), signal)
@@ -493,7 +520,7 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
           if (signal.aborted) return
           const terminal = terminalRoomError(readError)
           if (terminal && (viewer || terminal === 'ROOM_NOT_FOUND')) {
-            setTerminal(terminal)
+            handleTerminal(terminal)
             return
           }
           if (!terminal) {
@@ -521,8 +548,8 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
   }
 
   function startRound() {
-    if (!snapshot || !host || !viewer.nickname || !token || !selectedGuests.length) return
-    void runRoomAction('start', signal => startRoom(code, token, selectedGuests.map(guest => guest.id), snapshot.revision, signal),
+    if (!snapshot || !host || !viewer.nickname || !token || !hasGuests) return
+    void runRoomAction('start', signal => startRoom(code, token, snapshot.revision, signal),
       next => next.roundId !== null && next.roundId !== snapshot.roundId)
   }
 
@@ -536,14 +563,30 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
   }
 
   function confirmRoomAction() {
-    if (!host || !token || !confirmation || confirmation.roundId !== roundId) return
+    if (!token || !confirmation || (confirmation.kind !== 'leave' && !host)) return
+    if ('roundId' in confirmation && confirmation.roundId !== roundId) return
     setConfirmation(null)
-    if (confirmation.kind === 'restart') {
-      void runRoomAction('restart', signal => restartRoom(code, token, roundId, signal), next => next.stage === 'lobby')
-    } else {
-      const { participantId } = confirmation
-      void runRoomAction('removal', signal => removeRoundParticipant(code, token, roundId, participantId, signal),
-        next => next.roundId === roundId && Boolean(next.round?.participants.find(participant => participant.id === participantId)?.removed))
+    switch (confirmation.kind) {
+      case 'leave':
+        void runRoomAction('leave', signal => leaveRoom(code, token, signal))
+        break
+      case 'delete':
+        void runRoomAction('delete', signal => deleteRoom(code, token, signal))
+        break
+      case 'close':
+        void runRoomAction('close', signal => closeRoom(code, token, confirmation.roundId, signal),
+          next => next.stage === 'closed' && next.roundId === roundId)
+        break
+      case 'restart':
+        void runRoomAction('restart', signal => restartRoom(code, token, confirmation.roundId, signal),
+          next => next.stage === 'lobby')
+        break
+      case 'removal': {
+        const { participantId } = confirmation
+        void runRoomAction('removal', signal => removeRoundParticipant(code, token, confirmation.roundId, participantId, signal),
+          next => next.roundId === roundId && Boolean(next.round?.participants.find(participant => participant.id === participantId)?.removed))
+        break
+      }
     }
   }
 
@@ -587,6 +630,14 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
     {screen === 'removed' && <FlowHeader kicker="Társas mód" title="Kimaradtál ebből a körből">
       A házigazda nélküled folytatja a kört.
     </FlowHeader>}
+    {screen === 'closed' && <>
+      <FlowHeader kicker="Társas mód" title="A közös kör megszakadt">
+        Ebben a körben már nincs szavazás. Egyedül továbbra is választhatsz filmet.
+      </FlowHeader>
+      <div className="flow-actions">
+        <button className="button primary" onClick={solo}>Folytatás egyedül</button>
+      </div>
+    </>}
     {screen === 'genres' && <GenrePicker selected={selectedGenres} update={setSelectedGenres}
       next={() => setPreferenceStep('familiarity')} />}
     {screen === 'familiarity' && <FamiliarityPicker selected={familiarity} update={setFamiliarity} submit={savePreference}
@@ -601,7 +652,7 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
     {screen === 'results' && round?.result && <SharedResults result={round.result} metadata={metadata} />}
     {(screen === 'lobby' || screen === 'invite') && snapshot && <>
       <FlowHeader kicker="Társas mód" title="Várószoba">
-        {host ? 'Küldd el a meghívót, és jelöld be, kik játszanak ebben a körben.'
+        {host ? 'Küldd el a meghívót. Minden csatlakozó vendég bekerül a körbe.'
           : viewer ? 'A házigazda indítja majd a kört.' : 'Adj meg egy becenevet a csatlakozáshoz.'}
       </FlowHeader>
       {host && <div className="flow-panel"><RoomInvite url={snapshot.inviteUrl} /></div>}
@@ -626,21 +677,15 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
         </div>
         {snapshot.participants.length > 0 && <ul className="participant-list">
           {snapshot.participants.map(participant => <li key={participant.id}>
-            {host && participant.role === 'guest' ? <label className="participant-choice">
-              <input type="checkbox" checked={!excludedGuests.includes(participant.id)} disabled={busy} onChange={event => {
-                const included = event.target.checked
-                setExcludedGuests(current => included ? current.filter(id => id !== participant.id) : [...current, participant.id])
-              }} />
-              <strong>{participant.nickname}</strong>
-            </label> : <strong>{participant.nickname}</strong>}
+            <strong>{participant.nickname}</strong>
             <span className="participant-tag">{participant.role === 'host' ? 'Házigazda' : 'Vendég'}{participant.id === viewer.id ? ' · Te' : ''}</span>
           </li>)}
         </ul>}
         {host && <div className="flow-actions">
-          <button className="button primary" disabled={!viewer.nickname || !selectedGuests.length || busy} onClick={startRound}>
+          <button className="button primary" disabled={!viewer.nickname || !hasGuests || busy} onClick={startRound}>
             {pending === 'start' ? 'Kör indítása…' : 'Kör indítása'}
           </button>
-          {!selectedGuests.length && <span className="muted">A kezdéshez legalább egy vendéget jelölj be.</span>}
+          {!hasGuests && <span className="muted">A kezdéshez legalább egy vendég csatlakozzon.</span>}
         </div>}
       </section>}
     </>}
@@ -649,13 +694,23 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
       && <RoundProgress participants={round.participants} viewerId={viewer.id} busy={busy} voting={stage === 'movies'}
         remove={host && roundId ? participant => setConfirmation({ kind: 'removal', roundId,
           participantId: participant.id, nickname: participant.nickname }) : undefined} />}
-    {host && roundId && screen !== 'unavailable' && <div className="flow-actions">
-      <button className="button secondary" disabled={busy} onClick={() => setConfirmation({ kind: 'restart', roundId })}>
+    {viewer && token && !terminal && <div className="flow-actions">
+      {host && roundId && <button className="button secondary" disabled={busy}
+        onClick={() => setConfirmation({ kind: 'restart', roundId })}>
         {pending === 'restart' ? 'Visszatérés…' : screen === 'results' ? 'Új kör' : 'Vissza a várószobába'}
-      </button>
+      </button>}
+      {host && roundId && (stage === 'genres' || (stage === 'movies' && !round?.result))
+        && <button className="button secondary" disabled={busy} onClick={() => setConfirmation({ kind: 'close', roundId })}>
+          {pending === 'close' ? 'Lezárás…' : 'Kör lezárása'}
+        </button>}
+      {host ? <button className="button secondary" disabled={busy} onClick={() => setConfirmation({ kind: 'delete' })}>
+        {pending === 'delete' ? 'Törlés…' : 'Szoba törlése'}
+      </button> : <button className="button secondary" disabled={busy} onClick={() => setConfirmation({ kind: 'leave' })}>
+        {pending === 'leave' ? 'Kilépés…' : 'Kilépés a szobából'}
+      </button>}
     </div>}
-    {confirmation && confirmation.roundId === roundId && screen !== 'unavailable'
-      && <ConfirmRoomAction confirmation={confirmation} completed={screen === 'results'}
+    {confirmation && (!('roundId' in confirmation) || confirmation.roundId === roundId) && !terminal
+      && <ConfirmRoomAction confirmation={confirmation} completed={screen === 'results' || screen === 'closed'}
         cancel={() => setConfirmation(null)} confirm={confirmRoomAction} />}
     {snapshot && !terminal && (needsSync || httpUnavailable || liveUnavailable) && <div className="flow-actions">
       <span className="muted" role="status">{needsSync ? 'Frissítjük a szobát, hogy ellenőrizzük a mentést.'
@@ -666,23 +721,33 @@ function RoomFlow({ code, initialSnapshot, home, onVotingChange }: RoomFlowProps
   </main>
 }
 
+function confirmationText(confirmation: RoomConfirmation, completed: boolean) {
+  switch (confirmation.kind) {
+    case 'close': return ['Lezárod ezt a kört?', 'A közös szavazás véget ér. Később új kört indíthatsz.', 'Kör lezárása']
+    case 'delete': return ['Törlöd ezt a szobát?', 'A szoba mindenkinél bezárul, és a meghívó érvényét veszti.', 'Szoba törlése']
+    case 'leave': return ['Kilépsz a szobából?', 'A többiek nélküled folytathatják a közös kört.', 'Kilépés']
+    case 'removal': return [`${confirmation.nickname} kihagyása?`, 'A vendég a következő körben újra játszhat.', 'Kihagyás']
+    case 'restart': return ['Vissza a várószobába?', completed
+      ? 'Az új kört ugyanazzal a meghívóval indíthatjátok.'
+      : 'Ez a kör véget ér. Az új kört ugyanazzal a meghívóval indíthatjátok.', 'Vissza a várószobába']
+  }
+}
+
 function ConfirmRoomAction({ confirmation, completed, cancel, confirm }: {
   confirmation: RoomConfirmation; completed: boolean; cancel: () => void; confirm: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const titleId = useId()
-  const removing = confirmation.kind === 'removal'
+  const [title, description, action] = confirmationText(confirmation, completed)
 
   useLayoutEffect(() => dialog.current?.showModal(), [])
 
   return <dialog ref={dialog} aria-labelledby={titleId} onCancel={cancel}>
-    <div className="dialog-heading"><h2 id={titleId}>{removing ? `${confirmation.nickname} kihagyása?` : 'Vissza a várószobába?'}</h2></div>
-    <p>{removing ? 'A vendég a következő körben újra játszhat.' : completed
-      ? 'Az új kört ugyanazzal a meghívóval indíthatjátok.'
-      : 'Ez a kör véget ér. Az új kört ugyanazzal a meghívóval indíthatjátok.'}</p>
+    <div className="dialog-heading"><h2 id={titleId}>{title}</h2></div>
+    <p>{description}</p>
     <div className="flow-actions">
       <button className="button secondary" autoFocus onClick={cancel}>Mégse</button>
-      <button className="button primary" onClick={confirm}>{removing ? 'Kihagyás' : 'Vissza a várószobába'}</button>
+      <button className="button primary" onClick={confirm}>{action}</button>
     </div>
   </dialog>
 }
@@ -838,13 +903,26 @@ function RoomInvite({ url }: { url: string }) {
 
   async function copyInvite() {
     try {
-      await navigator.clipboard.writeText(url)
-      setCopyStatus('Link másolva.')
-    } catch {
-      inviteInput.current?.focus()
-      inviteInput.current?.select()
-      setCopyStatus('A linket kijelöltük. Innen kézzel másolhatod.')
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url)
+        setCopyStatus('Link másolva.')
+        return
+      }
+    } catch { /* Try the selection-based copy next. */ }
+
+    const input = inviteInput.current
+    if (!input) return
+    const previousFocus = document.activeElement
+    input.focus({ preventScroll: true })
+    input.setSelectionRange(0, input.value.length)
+
+    let copied = false
+    try { copied = document.execCommand('copy') } catch { /* Leave the link selected for manual copying. */ }
+    if (copied) {
+      input.setSelectionRange(0, 0)
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true })
     }
+    setCopyStatus(copied ? 'Link másolva.' : 'A linket kijelöltük. Innen kézzel másolhatod.')
   }
 
   return <div className="field">
@@ -995,7 +1073,15 @@ function MovieCard({ movie, metadata }: {
       <h2 ref={title} tabIndex={-1}>{movie.title}</h2>
       <MovieMetadata movie={movie} />
       <MovieRating metadata={metadata} showMissing />
-      <ResultSynopsis synopsis={movie.synopsis} />
+      <ResultSynopsis synopsis={movie.synopsis} onToggle={({ currentTarget: details }) => {
+        const copy = details.parentElement
+        if (!details.open || !copy || !matchMedia('(min-width: 37rem)').matches) return
+
+        const bounds = details.getBoundingClientRect()
+        const viewport = copy.getBoundingClientRect()
+        const overflow = Math.min(bounds.bottom - viewport.bottom, bounds.top - viewport.top)
+        if (overflow > 0) copy.scrollTop += overflow
+      }} />
     </div>
   </article>
 }
@@ -1015,9 +1101,9 @@ function MovieRating({ metadata, showMissing = false }: { metadata?: ProviderMov
   return showMissing ? <p className="movie-rating">Nincs IMDb-adat</p> : null
 }
 
-function ResultSynopsis({ synopsis }: { synopsis: string }) {
+function ResultSynopsis({ synopsis, onToggle }: { synopsis: string; onToggle?: ToggleEventHandler<HTMLDetailsElement> }) {
   if (!synopsis.trim()) return null
-  return <details className="result-synopsis">
+  return <details className="result-synopsis" onToggle={onToggle}>
     <summary>Miről szól?</summary>
     <p>{synopsis}</p>
   </details>
@@ -1045,4 +1131,4 @@ function SoloResults({ session, metadata }: { session: Session; metadata: MovieM
   </>
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(<AppErrorBoundary><App /></AppErrorBoundary>)

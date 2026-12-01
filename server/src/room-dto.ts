@@ -1,0 +1,81 @@
+import { Body, ValidationPipe, type ArgumentMetadata, type Type as NestType } from '@nestjs/common'
+import { Type } from 'class-transformer'
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsString, Min,
+  ValidateIf, ValidateNested } from 'class-validator'
+import type { Vote } from '../../src/results.js'
+import { RoomError } from './room-input.js'
+
+class RoomBodyPipe extends ValidationPipe {
+  override transform(value: unknown, metadata: ArgumentMetadata) {
+    if (value !== undefined && (value === null || typeof value !== 'object' || Array.isArray(value))) {
+      throw new RoomError('INVALID_INPUT')
+    }
+    return super.transform(value, metadata)
+  }
+}
+
+export function RoomBody(type: NestType<object>): ParameterDecorator {
+  return Body(new RoomBodyPipe({ whitelist: true, forbidNonWhitelisted: true, expectedType: type }))
+}
+
+export class EmptyRoomBody {}
+
+export class NicknameBody {
+  @IsString()
+  nickname!: string
+}
+
+export class StartRoomBody {
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  revision?: number
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(9)
+  @IsString({ each: true })
+  participantIds?: string[]
+}
+
+export class RoundActionBody {
+  @IsString()
+  roundId!: string
+}
+
+export class RoomPreferenceBody {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @IsString({ each: true })
+  genres!: string[]
+
+  @IsIn(['known', 'hidden', 'any'])
+  familiarity!: string
+}
+
+export class RoundPreferenceBody extends RoomPreferenceBody {
+  @IsString()
+  roundId!: string
+}
+
+export class VoteBody extends RoundActionBody {
+  @IsIn(['watch', 'maybe', 'skip', 'seen'])
+  vote!: Vote
+}
+
+export class SoloRoundBody {
+  @IsString()
+  requestId!: string
+
+  @IsObject()
+  @ValidateNested()
+  @Type(() => RoomPreferenceBody)
+  preference!: RoomPreferenceBody
+
+  @ValidateIf((body: SoloRoundBody) => body.excludeMovieIds !== undefined)
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  excludeMovieIds?: string[]
+}

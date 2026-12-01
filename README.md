@@ -56,6 +56,10 @@ A `GEMINI_API_KEY` megadása esetén a generálás érvényes Gemini-beállítá
 1. Futtasd az `ipconfig` parancsot, és keresd meg a fejlesztőgép aktív hálózati adapterének IPv4-címét. Írd a `server/.env` fájlban a `PUBLIC_ORIGIN` mezőbe a címet porttal együtt, például `http://192.168.1.42:5173`.
 2. Két külön terminálban, a projekt gyökeréből futtasd az `npm.cmd run dev:server` és az `npm.cmd run dev:lan` parancsot. A böngészők az `5173`-as porton érik el a Vite-ot, amely továbbítja az API- és Socket.IO-forgalmat a helyi szerverre. A fejlesztőgépnek internetkapcsolat kell a Supabase eléréséhez.
 3. Ugyanazon a Wi-Fi-hálózaton nyisd meg a `PUBLIC_ORIGIN` címét az egyik eszközön. Indíts társas játékot, add meg a házigazda becenevét, majd nyisd meg a meghívót a másik eszközön. A vendég a becenevével csatlakozik, a házigazda indítja a műfajválasztást. Az utolsó preferencia után mindkét eszközön megjelenik az első film. Öt szavazat után frissítve a hatodik kártya jelenik meg. Amikor mindenki befejezte, mindkét eszköz ugyanazt a legfeljebb három ajánlott filmet és a szavazatok részleteit mutatja.
-4. A helyi próbához használható a fenti HTTP-cím. Ha a böngésző HTTP-n nem tud a vágólapra írni, a meghívó mezőjéből kézzel is kimásolhatod a linket.
+4. A **Másolás** gomb vágólapra teszi a meghívót. Ha a böngésző letiltja a másolást, a kijelölt linket kézzel is kimásolhatod.
 
-Az automatikus szobatesztek az `npm.cmd run test:rooms`, a rangsorolási tesztek az `npm.cmd run test:results`, a katalógusimport és a filmadatok tesztjei az `npm.cmd run test:catalog`, illetve `npm.cmd run test:metadata` paranccsal futnak.
+Az automatikus szobatesztek az `npm.cmd run test:rooms`, a biztonsági tesztek az `npm.cmd run test:security`, a rangsorolási tesztek az `npm.cmd run test:results`, a katalógusimport és a filmadatok tesztjei az `npm.cmd run test:catalog`, illetve `npm.cmd run test:metadata` paranccsal futnak.
+
+## Éles kiszolgálás
+
+A frissített backend indítása előtt alkalmazd a 012-es migrációt. Az éles HTTPS és WebSocket, a munkamenetkulcs és a hibariasztás beállításait az [élesítési útmutató](deploy/README.md) tartalmazza.

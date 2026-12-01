@@ -1,0 +1,34 @@
+{
+	log {
+		format filter {
+			wrap json
+			fields {
+				request delete
+			}
+		}
+	}
+}
+
+{$FILM_HOST} {
+	root * "{$FILM_DIST_ROOT}"
+	encode zstd gzip
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+	}
+
+	@backend path /api /api/* /socket.io /socket.io/*
+	handle @backend {
+		reverse_proxy 127.0.0.1:3001
+	}
+
+	handle {
+		header {
+			Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'; img-src 'self' data: https://image.reeldb.io https://image.tmdb.org; connect-src 'self' wss://{$FILM_HOST}"
+			Referrer-Policy no-referrer
+			X-Frame-Options DENY
+		}
+		file_server
+	}
+}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, rmdir } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { INestApplication } from '@nestjs/common'
 import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
+import { stopTestPostgres } from './stop-test-postgres.js'
 
 const publicOrigin = 'http://127.0.0.1:5173'
 const apiKey = 'test-reeldb'
@@ -66,8 +67,7 @@ after(async () => {
   await app?.close()
   await runtime?.end()
   await owner?.end()
-  if (cluster) await cluster.stop()
-  if (workingDir) await rmdir(workingDir).catch(() => {})
+  await stopTestPostgres(cluster, workingDir)
 })
 
 function availablePort() {

@@ -27,6 +27,9 @@ interface Membership extends Viewer {
   code: string
 }
 
+type DepartingMember = Pick<Membership, 'id' | 'role'> & { hash: string }
+type MaintenanceRoom = LockedRoom & { code: string; roundId: string }
+
 interface RoundEntry {
   id: string
   preference: Preference | null
@@ -34,6 +37,7 @@ interface RoundEntry {
 }
 
 const ROOM_CAPACITY = 10
+const MAINTENANCE_BATCH_SIZE = 25
 
 export class Rooms {
   constructor(
@@ -41,13 +45,21 @@ export class Rooms {
     private readonly publicOrigin: string,
     private readonly publishChange: (code: string, revision: number) => void,
     private readonly metadata: Pick<MovieMetadataStore, 'enqueue' | 'wake' | 'list'>,
+    private readonly connections: {
+      disconnectRoom?: (code: string) => void
+      disconnectMember?: (code: string, hash: string) => void
+    } = {},
   ) {}
 
   async startSoloRound(requestId: string, preference: Preference, excludeMovieIds: readonly string[] = []): Promise<MovieSelection> {
     const selection = await this.transaction(async client => {
       await this.lockToken(client, `solo:${requestId}`)
       const { rows: [previous] } = await client.query<{ selection: MovieSelection }>(
-        'SELECT selection FROM film_app.solo_movie_rounds WHERE request_id = $1', [requestId],
+        `WITH expired AS (
+           DELETE FROM film_app.solo_movie_rounds WHERE request_id = $1 AND expires_at <= statement_timestamp()
+         )
+         SELECT selection FROM film_app.solo_movie_rounds WHERE request_id = $1 AND expires_at > statement_timestamp()`,
+        [requestId],
       )
       if (previous) return previous.selection
 
@@ -65,7 +77,7 @@ export class Rooms {
   async create(hash: string): Promise<RoomSnapshot> {
     return this.transaction(async (client) => {
       await this.lockToken(client, hash)
-      const existing = await this.membership(client, hash)
+      const existing = await this.membership(client, hash, true)
       if (existing) {
         if (existing.role !== 'host') throw new RoomError('TOKEN_CONFLICT')
         return this.snapshot(client, existing.code, hash)
@@ -99,11 +111,118 @@ export class Rooms {
     await this.requireMember(this.pool, code, hash)
   }
 
+  async touchPresence(code: string, hash: string): Promise<void> {
+    await this.transaction(async client => {
+      await this.lockRoom(client, code)
+      const member = await this.requireMember(client, code, hash)
+      await client.query(
+        `UPDATE film_app.participants SET last_seen_at = statement_timestamp()
+         WHERE id = $1 AND (last_seen_at IS NULL OR last_seen_at <= statement_timestamp() - interval '30 seconds')`,
+        [member.id],
+      )
+    })
+  }
+
+  async leave(code: string, hash: string): Promise<void> {
+    const { revision, selectedMovies } = await this.transaction(async client => {
+      const room = await this.lockRoom(client, code)
+      const member = await this.requireMember(client, code, hash)
+      const { rows: [round] } = await client.query<{ id: string }>(
+        'SELECT id FROM film_app.rounds WHERE room_id = $1 AND superseded_at IS NULL', [room.id],
+      )
+      const selectedMovies = await this.applyDepartures(client, room, round?.id, [member])
+      return { revision: await this.bumpRevision(client, code), selectedMovies }
+    })
+    this.connections.disconnectMember?.(code, hash)
+    this.publishChange(code, revision)
+    if (selectedMovies) this.metadata.wake()
+  }
+
+  closeRound(code: string, hash: string, roundId: string): Promise<RoomSnapshot> {
+    return this.mutate(code, hash, async client => {
+      const room = await this.lockRoom(client, code)
+      const member = await this.requireMember(client, code, hash)
+      if (member.role !== 'host') throw new RoomError('HOST_ONLY')
+      await this.requireCurrentRound(client, room, roundId)
+      if (room.stage === 'closed' || (room.stage === 'movies' && await this.isRoundFinished(client, roundId))) return false
+
+      await client.query(`UPDATE film_app.rooms SET stage = 'closed' WHERE id = $1`, [room.id])
+      return true
+    })
+  }
+
+  async deleteRoom(code: string, hash: string): Promise<void> {
+    await this.transaction(async client => {
+      const room = await this.lockRoom(client, code)
+      const member = await this.requireMember(client, code, hash)
+      if (member.role !== 'host') throw new RoomError('HOST_ONLY')
+      await client.query('SELECT film_app.purge_room($1)', [room.id])
+    })
+    this.connections.disconnectRoom?.(code)
+  }
+
+  async maintain(): Promise<void> {
+    const { expired, updated } = await this.transaction(async client => {
+      const { rows: expired } = await client.query<Pick<MaintenanceRoom, 'id' | 'code'>>(
+        `SELECT id, code FROM film_app.rooms WHERE expires_at <= now()
+         ORDER BY expires_at, id LIMIT $1 FOR UPDATE SKIP LOCKED`, [MAINTENANCE_BATCH_SIZE],
+      )
+      for (const room of expired) await client.query('SELECT film_app.purge_room($1)', [room.id])
+
+      await client.query(
+        `DELETE FROM film_app.solo_movie_rounds WHERE request_id IN (
+           SELECT request_id FROM film_app.solo_movie_rounds WHERE expires_at <= now()
+           ORDER BY expires_at, request_id LIMIT $1 FOR UPDATE SKIP LOCKED
+         )`, [MAINTENANCE_BATCH_SIZE],
+      )
+
+      const { rows: rooms } = await client.query<MaintenanceRoom>(
+        `SELECT room.id, room.code, room.stage, room.revision, round.id AS "roundId"
+         FROM film_app.rooms AS room
+         JOIN film_app.rounds AS round ON round.room_id = room.id AND round.superseded_at IS NULL
+         CROSS JOIN LATERAL (
+           SELECT count(*) AS total FROM film_app.round_movies WHERE round_id = round.id
+         ) AS candidates
+         CROSS JOIN LATERAL (
+           SELECT bool_or(NOT ballot.completed) AS unfinished,
+             bool_or(member.left_at IS NULL AND member.last_seen_at <= now() - interval '5 minutes'
+               AND (member.role = 'host' OR NOT ballot.completed)) AS departed
+           FROM film_app.round_participants AS entry
+           JOIN film_app.participants AS member ON member.id = entry.participant_id
+           CROSS JOIN LATERAL (
+             SELECT candidates.total > 0 AND count(*) = candidates.total AS completed
+             FROM film_app.round_votes WHERE round_id = round.id AND participant_id = entry.participant_id
+           ) AS ballot
+           WHERE entry.round_id = round.id AND entry.removed_at IS NULL
+         ) AS roster
+         WHERE room.stage IN ('genres', 'movies') AND room.expires_at > now()
+           AND roster.unfinished AND roster.departed
+         ORDER BY room.expires_at, room.id LIMIT $1 FOR UPDATE OF room SKIP LOCKED`, [MAINTENANCE_BATCH_SIZE],
+      )
+      const updated = []
+      for (const room of rooms) {
+        const departed = await this.departedMembers(client, room.roundId)
+        if (!departed.length || (room.stage === 'movies' && await this.isRoundFinished(client, room.roundId))) continue
+        const selectedMovies = await this.applyDepartures(client, room, room.roundId, departed)
+        const revision = await this.bumpRevision(client, room.code)
+        updated.push({ code: room.code, departed, revision, selectedMovies })
+      }
+      return { expired, updated }
+    })
+
+    for (const room of expired) this.connections.disconnectRoom?.(room.code)
+    for (const { code, departed, revision, selectedMovies } of updated) {
+      for (const member of departed) this.connections.disconnectMember?.(code, member.hash)
+      this.publishChange(code, revision)
+      if (selectedMovies) this.metadata.wake()
+    }
+  }
+
   join(code: string, hash: string, nickname: string): Promise<RoomSnapshot> {
     return this.mutate(code, hash, async (client) => {
       await this.lockToken(client, hash)
       const room = await this.lockRoom(client, code)
-      const existing = await this.membership(client, hash)
+      const existing = await this.membership(client, hash, true)
       if (existing) {
         if (existing.code !== code) throw new RoomError('TOKEN_CONFLICT')
         return false
@@ -111,7 +230,7 @@ export class Rooms {
       if (room.stage !== 'lobby') throw new RoomError('ROOM_STARTED')
 
       const { rows: [count] } = await client.query<{ total: number }>(
-        'SELECT count(*)::int AS total FROM film_app.participants WHERE room_id = $1',
+        'SELECT count(*)::int AS total FROM film_app.participants WHERE room_id = $1 AND left_at IS NULL',
         [room.id],
       )
       if (count.total >= ROOM_CAPACITY) throw new RoomError('ROOM_FULL')
@@ -155,7 +274,7 @@ export class Rooms {
       const guestIds = selection?.participantIds ?? null
       const { rows: guests } = await client.query<{ id: string }>(
         `SELECT id FROM film_app.participants
-         WHERE room_id = $1 AND role = 'guest' AND nickname IS NOT NULL
+         WHERE room_id = $1 AND role = 'guest' AND nickname IS NOT NULL AND left_at IS NULL
            AND ($2::uuid[] IS NULL OR id = ANY($2))`,
         [room.id, guestIds],
       )
@@ -194,6 +313,7 @@ export class Rooms {
       const room = await this.lockRoom(client, code)
       const member = await this.requireMember(client, code, hash)
       await this.requireCurrentRound(client, room, roundId)
+      if (room.stage === 'closed') throw new RoomError('PREFERENCES_LOCKED')
       const participants = await this.readRoundParticipants(client, roundId)
       const entry = participants.find(participant => participant.id === member.id)
       if (!entry) throw new RoomError('AUTH_REQUIRED')
@@ -261,6 +381,7 @@ export class Rooms {
       const host = await this.requireMember(client, code, hash)
       if (host.role !== 'host') throw new RoomError('HOST_ONLY')
       await this.requireCurrentRound(client, room, roundId)
+      if (room.stage === 'closed') throw new RoomError('PARTICIPANT_NOT_REMOVABLE')
       const participants = await this.readRoundParticipants(client, roundId)
       const entry = participants.find(participant => participant.id === participantId)
       if (!entry || entry.id === host.id) throw new RoomError('PARTICIPANT_NOT_REMOVABLE')
@@ -299,6 +420,64 @@ export class Rooms {
     if (!rowCount) throw new RoomError('ROOM_CHANGED')
   }
 
+  private async isRoundFinished(client: PoolClient, roundId: string): Promise<boolean> {
+    const { rows: [{ finished }] } = await client.query<{ finished: boolean }>(
+      `SELECT coalesce(bool_and(candidates.total > 0 AND ballot.total = candidates.total), false) AS finished
+       FROM film_app.round_participants AS entry
+       CROSS JOIN LATERAL (SELECT count(*) AS total FROM film_app.round_movies WHERE round_id = $1) AS candidates
+       CROSS JOIN LATERAL (
+         SELECT count(*) AS total FROM film_app.round_votes WHERE round_id = $1 AND participant_id = entry.participant_id
+       ) AS ballot
+       WHERE entry.round_id = $1 AND entry.removed_at IS NULL`, [roundId],
+    )
+    return finished
+  }
+
+  private async departedMembers(client: PoolClient, roundId: string): Promise<DepartingMember[]> {
+    const { rows } = await client.query<DepartingMember>(
+      `SELECT member.id, member.role, member.token_hash AS hash
+       FROM film_app.round_participants AS entry
+       JOIN film_app.participants AS member ON member.id = entry.participant_id
+       JOIN film_app.rounds AS round ON round.id = entry.round_id AND round.superseded_at IS NULL
+       CROSS JOIN LATERAL (SELECT count(*) AS total FROM film_app.round_movies WHERE round_id = $1) AS candidates
+       CROSS JOIN LATERAL (
+         SELECT count(*) AS total FROM film_app.round_votes WHERE round_id = $1 AND participant_id = member.id
+       ) AS ballot
+       WHERE entry.round_id = $1 AND entry.removed_at IS NULL AND member.left_at IS NULL
+         AND member.last_seen_at <= statement_timestamp() - interval '5 minutes'
+         AND (member.role = 'host' OR candidates.total = 0 OR ballot.total < candidates.total)`, [roundId],
+    )
+    return rows
+  }
+
+  private async applyDepartures(
+    client: PoolClient,
+    room: LockedRoom,
+    roundId: string | undefined,
+    departing: readonly Pick<Membership, 'id' | 'role'>[],
+  ): Promise<boolean> {
+    const ids = departing.map(member => member.id)
+    await client.query('UPDATE film_app.participants SET left_at = now() WHERE id = ANY($1::uuid[])', [ids])
+    if (room.stage === 'closed' || (room.stage === 'movies' && roundId && await this.isRoundFinished(client, roundId))) return false
+
+    if (roundId) {
+      const { rowCount } = await client.query(
+        `UPDATE film_app.round_participants SET removed_at = now()
+         WHERE round_id = $1 AND participant_id = ANY($2::uuid[]) AND removed_at IS NULL`, [roundId, ids],
+      )
+      if (!rowCount) return false
+      const participants = await this.readRoundParticipants(client, roundId)
+      if (participants.filter(entry => !entry.removed).length >= 2 && !departing.some(member => member.role === 'host')) {
+        return room.stage === 'genres' && await this.completeRoundIfReady(client, room.id, roundId, participants)
+      }
+    } else if (!departing.some(member => member.role === 'host')) {
+      return false
+    }
+
+    await client.query(`UPDATE film_app.rooms SET stage = 'closed' WHERE id = $1`, [room.id])
+    return false
+  }
+
   private async readRoundParticipants(client: PoolClient, roundId: string): Promise<RoundEntry[]> {
     const { rows } = await client.query<RoundEntry>(
       `SELECT participant_id AS id, removed_at IS NOT NULL AS removed,
@@ -317,9 +496,9 @@ export class Rooms {
     roomId: string,
     roundId: string,
     participants: RoundEntry[],
-  ): Promise<void> {
+  ): Promise<boolean> {
     const preferences = participants.filter(participant => !participant.removed).map(participant => participant.preference)
-    if (!preferences.every(preference => preference !== null)) return
+    if (!preferences.every(preference => preference !== null)) return false
 
     const { movies, expanded } = await this.selectFromCatalog(client, preferences)
     await client.query(
@@ -331,6 +510,7 @@ export class Rooms {
     await this.metadata.enqueue(client, movies.map(movie => movie.id))
     await client.query('UPDATE film_app.rounds SET expanded = $2 WHERE id = $1', [roundId, expanded])
     await client.query(`UPDATE film_app.rooms SET stage = 'movies' WHERE id = $1`, [roomId])
+    return true
   }
 
   private async selectFromCatalog(
@@ -372,7 +552,8 @@ export class Rooms {
          ) END AS round,
          ballot_list.ballots
        FROM film_app.rooms AS room
-       LEFT JOIN film_app.participants AS viewer ON viewer.room_id = room.id AND viewer.token_hash = $2
+       LEFT JOIN film_app.participants AS viewer
+         ON viewer.room_id = room.id AND viewer.token_hash = $2 AND viewer.left_at IS NULL
        LEFT JOIN film_app.rounds AS round
          ON round.room_id = room.id AND round.superseded_at IS NULL AND viewer.id IS NOT NULL
        LEFT JOIN film_app.round_participants AS round_viewer
@@ -382,7 +563,7 @@ export class Rooms {
            'id', member.id, 'nickname', member.nickname, 'role', member.role
          ) ORDER BY (member.role = 'host') DESC, member.joined_at, member.id) AS participants
          FROM film_app.participants AS member
-         WHERE member.room_id = room.id AND member.nickname IS NOT NULL
+         WHERE member.room_id = room.id AND member.nickname IS NOT NULL AND member.left_at IS NULL
            AND viewer.id IS NOT NULL AND round_viewer.removed_at IS NULL
        ) AS roster ON true
        LEFT JOIN LATERAL (
@@ -431,7 +612,7 @@ export class Rooms {
            GROUP BY member.id
          ) AS entry
        ) AS ballot_list ON true
-       WHERE room.code = $1`,
+       WHERE room.code = $1 AND room.expires_at > clock_timestamp()`,
       [code, hash],
     )
     if (!row) throw new RoomError('ROOM_NOT_FOUND')
@@ -451,7 +632,7 @@ export class Rooms {
 
   private async lockRoom(client: PoolClient, code: string): Promise<LockedRoom> {
     const { rows: [room] } = await client.query<LockedRoom>(
-      'SELECT id, stage, revision FROM film_app.rooms WHERE code = $1 FOR UPDATE',
+      'SELECT id, stage, revision FROM film_app.rooms WHERE code = $1 AND expires_at > clock_timestamp() FOR UPDATE',
       [code],
     )
     if (!room) throw new RoomError('ROOM_NOT_FOUND')
@@ -462,13 +643,13 @@ export class Rooms {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [hash])
   }
 
-  private async membership(db: Queryable, hash: string): Promise<Membership | undefined> {
+  private async membership(db: Queryable, hash: string, includeInactive = false): Promise<Membership | undefined> {
     const { rows: [member] } = await db.query<Membership>(
       `SELECT member.id, member.role, member.nickname, room.code
        FROM film_app.participants AS member
        JOIN film_app.rooms AS room ON room.id = member.room_id
-       WHERE member.token_hash = $1`,
-      [hash],
+       WHERE member.token_hash = $1 AND ($2 OR (member.left_at IS NULL AND room.expires_at > clock_timestamp()))`,
+      [hash, includeInactive],
     )
     return member
   }
@@ -479,6 +660,15 @@ export class Rooms {
     return member
   }
 
+  private async bumpRevision(client: PoolClient, code: string, renew = false): Promise<number> {
+    const { rows: [{ revision }] } = await client.query<{ revision: number }>(
+      `UPDATE film_app.rooms SET revision = revision + 1,
+         expires_at = CASE WHEN $2 THEN clock_timestamp() + interval '24 hours' ELSE expires_at END
+       WHERE code = $1 RETURNING revision`, [code, renew],
+    )
+    return revision
+  }
+
   private async mutate(
     code: string,
     hash: string,
@@ -486,9 +676,7 @@ export class Rooms {
   ): Promise<RoomSnapshot> {
     const { changed, snapshot } = await this.transaction(async (client) => {
       const changed = await change(client)
-      if (changed) {
-        await client.query('UPDATE film_app.rooms SET revision = revision + 1 WHERE code = $1', [code])
-      }
+      if (changed) await this.bumpRevision(client, code, true)
       return { changed, snapshot: await this.snapshot(client, code, hash) }
     })
     if (changed) {
