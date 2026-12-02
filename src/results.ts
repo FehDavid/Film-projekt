@@ -1,4 +1,4 @@
-import type { Movie } from './catalog.js'
+import type { Movie } from './movie-types.js'
 
 export const votes = {
   watch: 'Megnézném',

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { selectCatalogMovies, wikidataGenres, type CatalogImportMovie } from '../src/movie-catalog-import.js'
-import { fetchCatalogSnapshot, verifyAnimatedMovies } from '../src/movie-catalog-wikidata.js'
+import { catalogBindingsWithReleaseEvidence, fetchCatalogSnapshot, verifyAnimatedMovies } from '../src/movie-catalog-wikidata.js'
 
 function movie(imdbId: string): CatalogImportMovie {
   return {
@@ -14,13 +14,19 @@ function result(bindings: object[]): Response {
   return Response.json({ head: { vars: ['imdb', 'year'] }, results: { bindings } })
 }
 
-test('credits verified animation coverage before fetching another genre page', async (t) => {
+function retainedCatalog(size: number, animationCount = 0): CatalogImportMovie[] {
   const bundled = selectCatalogMovies([], 2000).movies
   const otherGenres = (Object.keys(wikidataGenres) as CatalogImportMovie['genres']).filter(genre => genre !== 'animation')
-  const existing = [...bundled, ...Array.from({ length: 2000 - bundled.length }, (_, index): CatalogImportMovie => ({
-    ...movie(`tt${4000000 + index}`), genres: otherGenres, familiarity: index % 2 ? 'known' : 'hidden',
+  const additionalAnimation = animationCount - bundled.filter(movie => movie.genres.includes('animation')).length
+  return [...bundled, ...Array.from({ length: size - bundled.length }, (_, index): CatalogImportMovie => ({
+    ...movie(`tt${4000000 + index}`), genres: index < additionalAnimation ? [...otherGenres, 'animation'] : otherGenres,
+    familiarity: index % 2 ? 'known' : 'hidden',
   }))]
-  const animated = new Set(existing.slice(bundled.length, bundled.length + 160).map(({ imdbId }) => imdbId))
+}
+
+test('credits verified animation coverage before fetching another genre page', async (t) => {
+  const existing = retainedCatalog(2000)
+  const animated = new Set(existing.slice(-160).map(({ imdbId }) => imdbId))
   let extraPages = 0
   t.mock.method(globalThis, 'fetch', async (input: URL, options?: RequestInit) => {
     const query = options?.body instanceof URLSearchParams ? options.body.get('query') : input.searchParams.get('query')
@@ -41,6 +47,56 @@ test('credits verified animation coverage before fetching another genre page', a
   assert.equal(extraPages, 0)
   assert.deepEqual(snapshot.failedPages, [])
   assert.equal(snapshot.animatedImdbIds.length, animated.size)
+})
+
+test('reports deficient genres before paging when retained titles fill the catalog', async (t) => {
+  const existing = retainedCatalog(2000)
+  let extraPages = 0
+  t.mock.method(globalThis, 'fetch', async (input: URL, options?: RequestInit) => {
+    const query = options?.body instanceof URLSearchParams ? options.body.get('query') : input.searchParams.get('query')
+    if (query?.includes('SELECT DISTINCT ?imdb')) return result([])
+    if (query?.includes('VALUES ?imdb')) {
+      return result((query.match(/tt\d+/g) ?? []).map(id => ({ imdb: { value: id }, year: { value: '2010' } })))
+    }
+    if (query?.includes('OFFSET 0')) return result(Array.from({ length: 240 }, () => ({})))
+    extraPages++
+    return result([])
+  })
+
+  await assert.rejects(fetchCatalogSnapshot(2000, existing), /retained titles.*genre coverage.*animation/i)
+  assert.equal(extraPages, 0)
+})
+
+test('continues paging when dropping a first-page candidate can improve coverage', async (t) => {
+  const existing = retainedCatalog(1999, 149)
+  const candidate = (id: number, genre: string) => ({
+    film: { value: `http://www.wikidata.org/entity/Q${id}` },
+    imdb: { value: `tt${id}` },
+    label: { value: 'Film', 'xml:lang': 'hu' },
+    year: { value: '2010' },
+    sitelinks: { value: '30' },
+    genre: { value: `http://www.wikidata.org/entity/${genre}` },
+  })
+  const animated = candidate(8800002, wikidataGenres.animation)
+  let extraPages = 0
+  t.mock.method(globalThis, 'fetch', async (input: URL, options?: RequestInit) => {
+    const query = options?.body instanceof URLSearchParams ? options.body.get('query') : input.searchParams.get('query')
+    if (query?.includes('SELECT DISTINCT ?imdb')) return result([])
+    if (query?.includes('VALUES ?imdb')) {
+      return result((query.match(/tt\d+/g) ?? []).map(id => ({ imdb: { value: id }, year: { value: '2010' } })))
+    }
+    if (!query?.includes(`BIND(wd:${wikidataGenres.animation}`) || !query.includes('<= 2009')) return result([])
+    if (query.includes('OFFSET 0')) {
+      return result([candidate(8800001, wikidataGenres.drama), ...Array.from({ length: 239 }, () => ({}))])
+    }
+    extraPages++
+    return result([animated])
+  })
+
+  const snapshot = await fetchCatalogSnapshot(2000, existing)
+  assert.equal(extraPages, 1)
+  const { movies } = selectCatalogMovies(catalogBindingsWithReleaseEvidence(snapshot), 2000, 2025, existing)
+  assert.equal(movies.at(-1)?.imdbId, animated.imdb.value)
 })
 
 test('Wikidata confirms years for existing IMDb IDs outside the candidate pages', async (t) => {

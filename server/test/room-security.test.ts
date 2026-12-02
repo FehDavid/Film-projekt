@@ -35,3 +35,22 @@ test('reports recurring failures with a redacted, rate-limited alert', async () 
   await Promise.resolve()
   assert.equal(alerts.length, 2)
 })
+
+test('alerts after consecutive overdue retention checks and resets after recovery', () => {
+  const alerts: object[] = []
+  let now = 0
+  const monitor = new ErrorMonitor({ now: () => now, log: event => alerts.push(event) })
+  const observe = (backlog: boolean) => {
+    now += 60_000
+    monitor.reportRetentionBacklog(backlog)
+  }
+  observe(true)
+  observe(false)
+  observe(true)
+  observe(true)
+  assert.deepEqual(alerts, [])
+  observe(true)
+  assert.deepEqual(alerts, [{ event: 'service_alert', category: 'retention', failures: 3, timestamp: new Date(now).toISOString() }])
+  observe(true)
+  assert.equal(alerts.length, 1)
+})

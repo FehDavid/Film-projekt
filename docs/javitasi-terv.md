@@ -41,7 +41,7 @@ A lista fontossági sorrendben követi a jóváhagyott javításokat. Állapotok
 | --- | --- | --- | --- |
 | 1 | HTTPS és WSS egy domainen | Helyben ellenőrizve | A Caddy érvényesíti a konfigurációt. A HTTPS, a WSS és a polling helyi proxytesztje sikeres. Az éles domain és DNS beállítása hátravan. |
 | 2 | Forgalomkorlátozás | Ellenőrizve | A létrehozás, a csatlakozás és az új Socket.IO-kapcsolatok korlátozottak. Túllépéskor `429` és `Retry-After` érkezik. |
-| 3 | Lejárat és adatkezelés | Helyben ellenőrizve | A 012-es migráció 24 órás lejáratot és takarítást ad. Az adatkezelési szöveg a súgóban olvasható. A Supabase-migráció hátravan. |
+| 3 | Lejárat és adatkezelés | Adatbázison ellenőrizve | A Supabase-en a 012-es migráció alkalmazva van. Az adatkezelési szöveg a súgóban olvasható. |
 | 4 | Kilépés és újracsatlakozás | Ellenőrizve | A folyamatban lévő körben az utolsó jelenlétjelzéstől indul az 5 perc. A tesztekben a lezárt eredmény és a leadott szavazat megmaradt. |
 | 5 | Kérések, válaszok és hibák kezelése | Ellenőrizve | A REST-bemenet és a Socket.IO-kapcsolat hitelesítési adatai ellenőrzöttek. A kliens hibás válasznál újrapróbálást kínál. |
 | 6 | Szerveroldali munkamenet | Ellenőrizve | A szerver adja ki a tokent. Azonos idempotenciakulccsal megismételt létrehozás vagy csatlakozás ugyanazt a munkamenetet adja vissza. |
@@ -49,3 +49,25 @@ A lista fontossági sorrendben követi a jóváhagyott javításokat. Állapotok
 | 8 | Hibanaplózás és riasztás | Helyben ellenőrizve | A szűrt napló és a riasztási küszöb tesztje sikeres. A külső webhook címének beállítása és kézbesítési próbája hátravan. |
 
 Az éles beállítások az [élesítési útmutatóban](../deploy/README.md) szerepelnek.
+
+## Élesítés előtti átvizsgálás
+
+| Javítás | Állapot | Ellenőrzés |
+| --- | --- | --- |
+| WebSocket-függőség | Ellenőrizve | Tiszta npm-telepítéssel is a javított `ws` verziók kerülnek be. Az `npm audit` 0 ismert sérülékenységet jelzett. |
+| Szavazat és jelenlétjelzés | Ellenőrizve | A vendég teljes szavazata kilépés után is beleszámít. Az első jelenlétjelzésig is jár az öt perc. A tesztek párhuzamos jelenlétjelzést és takarítást is lefednek. |
+| Migráció és leírásfeldolgozás | Ellenőrizve | Hibás alkalmazásjelszóval a séma érintetlen marad. Átmeneti kvótatárolási hibánál megmarad a film próbálkozási kerete. |
+| Felület és betöltés | Helyben ellenőrizve | Az IMDb-pontszám, a szobából a kezdőlapra lépés, az ékezetes becenév és a mentett kör ellenőrzése javítva. A nyitó gzipelt JavaScript 107,9 kB-ról 87,8 kB-ra csökkent. A mobil Chrome-próbán az öt mérés középső LCP-értéke 2,18 másodpercről 1,55 másodpercre javult. |
+| Szobafrissítés és katalógus | Helyben ellenőrizve | A kétböngészős próbában 56-ról 28-ra csökkent a szobaállapot-lekérések száma. A válogatás a kiválasztott filmek leírását olvassa, és a Wikidata-import jelzi, ha a megtartott teljes katalógus miatt nincs hely új találatoknak. |
+| Render Free kiadás | Helyben ellenőrizve | Helyi HTTPS-en, két külön Chrome-munkamenetben a teljes szavazás, az újracsatlakozás és a közös Top 3 eredmény működik. A Supabase-en a 014-es migráció alkalmazva van. A Render-telepítés hátravan. |
+
+A build és a 147 automatikus teszt sikeres. Az adatbázistesztek elkülönített helyi PostgreSQL-en futottak.
+
+## Forgalomvédelem és adatmegőrzés
+
+| Javítás | Állapot | Ellenőrzés |
+| --- | --- | --- |
+| REST-terhelés | Ellenőrizve | Az egyéni válogatás forrásonként és összesítve korlátozott, egyszerre legfeljebb négy futhat. A szobaállapot, a filmadatok és a módosítások külön keretet kapnak. A közös meghívókeret csak új résztvevő felvételekor fogy. |
+| Socket.IO-hitelesítés | Ellenőrizve | Egy kapcsolaton egy hitelesítés indulhat. A szerver egyszerre legfeljebb tizenkét adatbázis-ellenőrzést végez, és a kliens három másodpercig vár rájuk. A tízfős szobatesztben pollinggal és WebSocketen is működött a szavazás és az újracsatlakozás. |
+| Lejárat és riasztás | Helyben ellenőrizve | A takarítás percenként több adagot töröl. A 014-es migrációval a korábbi körök az archiválás után 24 órával járnak le. Három egymást követő, tartós elmaradást jelző ellenőrzés után riasztás érkezik. |
+| Render állapotjelzés | Helyben ellenőrizve | A `/readyz` adatbázis-hibára `503` választ ad. Az éles Render környezet ellenőrzése hátravan. |

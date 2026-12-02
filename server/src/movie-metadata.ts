@@ -71,6 +71,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
     private readonly apiKey?: string,
     private readonly fetcher: typeof fetch = fetch,
     private readonly prefillCatalog = false,
+    private readonly roundOnly = false,
   ) {}
 
   async list(movieIds: readonly string[], db: Pick<Pool, 'query'> = this.pool): Promise<MovieMetadataById> {
@@ -85,7 +86,8 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
       LEFT JOIN film_app.movie_catalog c ON c.id = requested.id
       LEFT JOIN film_app.movie_metadata m ON m.movie_id = requested.id AND (c.id IS NULL OR m.imdb_id = c.imdb_id)
       LEFT JOIN film_app.movie_metadata_jobs j ON j.movie_id = requested.id AND j.attempts < $2 AND $3::boolean
-      WHERE m.movie_id IS NOT NULL OR j.movie_id IS NOT NULL`, [movieIds, maxAttempts, Boolean(this.apiKey)])
+        AND (NOT $4::boolean OR j.round_priority)
+      WHERE m.movie_id IS NOT NULL OR j.movie_id IS NOT NULL`, [movieIds, maxAttempts, Boolean(this.apiKey), this.roundOnly])
 
     return Object.fromEntries(rows.map(({ movie_id, poster_url, imdb_rating, pending }) => [
       movie_id,
@@ -97,9 +99,9 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
     ]))
   }
 
-  async enqueue(db: Pick<Pool, 'query'>, movieIds: readonly string[]): Promise<void> {
-    if (!this.apiKey || !movieIds.length) return
-    await db.query(`INSERT INTO film_app.movie_metadata_jobs (movie_id, round_priority)
+  async enqueue(db: Pick<Pool, 'query'>, movieIds: readonly string[]): Promise<boolean> {
+    if (!this.apiKey || !movieIds.length) return false
+    const { rowCount } = await db.query(`INSERT INTO film_app.movie_metadata_jobs (movie_id, round_priority)
       SELECT c.id, true FROM film_app.movie_catalog c
       LEFT JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
       WHERE c.id = ANY($1::text[]) AND (m.updated_at IS NULL OR m.updated_at < now() - ${cacheTtl})
@@ -112,6 +114,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
       WHERE NOT movie_metadata_jobs.round_priority
         OR (movie_metadata_jobs.attempts >= $2 AND movie_metadata_jobs.available_at <= now())`,
     [movieIds, maxAttempts])
+    return Boolean(rowCount)
   }
 
   onModuleInit(): void {
@@ -176,12 +179,12 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
         FROM film_app.movie_metadata_jobs j
         JOIN film_app.movie_catalog c ON c.id = j.movie_id
         LEFT JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
-        WHERE j.attempts < $1
+        WHERE j.attempts < $1 AND (NOT $3::boolean OR j.round_priority)
         ORDER BY (GREATEST(j.available_at, j.leased_until) <= now()) DESC,
           CASE WHEN GREATEST(j.available_at, j.leased_until) <= now() THEN j.round_priority ELSE false END DESC,
           CASE WHEN GREATEST(j.available_at, j.leased_until) <= now() THEN c.synopsis_recovery_pilot ELSE false END DESC,
           GREATEST(j.available_at, j.leased_until), j.movie_id
-        LIMIT 1 FOR UPDATE OF j`, [maxAttempts, this.prefillCatalog])
+        LIMIT 1 FOR UPDATE OF j`, [maxAttempts, this.prefillCatalog, this.roundOnly])
       if (!movie || movie.wait_ms > 0) return { waitMs: movie?.wait_ms ?? null }
 
       // An enqueue may race with a concurrent cache refresh. Drop the redundant job before reserving quota.

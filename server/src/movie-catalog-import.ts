@@ -314,6 +314,7 @@ export function selectCatalogMovies(
     for (const entity of entities) entityIds.add(entity)
     movies.push({ ...movie, year, genres: tagAnimation(movie.genres, imdbId) })
   }
+  const retainedCount = movies.length
 
   const candidates = mergeCandidates(bindings.flatMap((binding) => {
     const candidate = readCandidate(binding, lastYear)
@@ -325,5 +326,5 @@ export function selectCatalogMovies(
   }))
 
   fillAcrossGenres(classifyCandidates(candidates), movies, target)
-  return { movies, uniqueCandidates: candidates.length }
+  return { movies, retainedCount, uniqueCandidates: candidates.length }
 }

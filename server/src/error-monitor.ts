@@ -4,7 +4,7 @@ type ErrorCategory = 'http' | 'socket' | 'database' | 'lifecycle'
 
 interface ServiceAlert {
   event: 'service_alert'
-  category: ErrorCategory
+  category: ErrorCategory | 'retention'
   failures: number
   timestamp: string
 }
@@ -24,6 +24,8 @@ export class ErrorMonitor {
   private readonly now: () => number
   private readonly log: (entry: object) => void
   private readonly notify?: MonitorOptions['notify']
+  private retentionFailures = 0
+  private retentionAlertAt = -Infinity
 
   constructor({ now = Date.now, log = entry => logger.error(JSON.stringify(entry)), notify }: MonitorOptions = {}) {
     this.now = now
@@ -43,7 +45,19 @@ export class ErrorMonitor {
     slot.failures++
     if (slot.failures < 3 || now - slot.lastAlert < alertIntervalMs) return
     slot.lastAlert = now
-    const alert: ServiceAlert = { event: 'service_alert', category, failures: slot.failures, timestamp }
+    this.sendAlert(category, slot.failures, now)
+  }
+
+  reportRetentionBacklog(overdue: boolean): void {
+    this.retentionFailures = overdue ? this.retentionFailures + 1 : 0
+    const now = this.now()
+    if (this.retentionFailures < 3 || now - this.retentionAlertAt < alertIntervalMs) return
+    this.retentionAlertAt = now
+    this.sendAlert('retention', this.retentionFailures, now)
+  }
+
+  private sendAlert(category: ServiceAlert['category'], failures: number, now: number): void {
+    const alert: ServiceAlert = { event: 'service_alert', category, failures, timestamp: new Date(now).toISOString() }
     if (!this.notify) this.log(alert)
     else void this.notify(alert).catch(() => this.log({ ...alert, deliveryFailed: true }))
   }

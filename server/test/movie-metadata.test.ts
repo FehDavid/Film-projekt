@@ -117,6 +117,35 @@ test('prefills the catalog while prioritizing round titles and collecting synops
   }
 })
 
+test('a round-only worker serves cached background titles and processes only round jobs', async () => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  await owner.query(`INSERT INTO film_app.movie_metadata (movie_id, imdb_id, imdb_rating)
+    VALUES ('arrival', 'tt2543164', 8.2);
+    INSERT INTO film_app.movie_metadata_jobs (movie_id, round_priority)
+    VALUES ('arrival', false), ('inception', false), ('the-matrix', true)`)
+  const requests: string[] = []
+  const store = new MovieMetadataStore(runtime, apiKey, async input => {
+    const imdb = new URL(String(input)).searchParams.get('imdb')!
+    requests.push(imdb)
+    return Response.json({ ids: { imdb }, type: 'movie', ratings: { imdb: { rating: 8.5 } } })
+  }, false, true)
+
+  assert.deepEqual(await store.list(['arrival', 'inception', 'the-matrix']), {
+    arrival: { posterUrl: null, imdbRating: 8.2 },
+    'the-matrix': { posterUrl: null, imdbRating: null, pending: true },
+  })
+  store.onModuleInit()
+  try {
+    await eventually(async () => (await store.list(['the-matrix']))['the-matrix']?.imdbRating === 8.5)
+    await delay(50)
+    assert.deepEqual(requests, ['tt0133093'])
+    const { rows } = await owner.query('SELECT movie_id FROM film_app.movie_metadata_jobs ORDER BY movie_id')
+    assert.deepEqual(rows.map(row => row.movie_id), ['arrival', 'inception'])
+  } finally {
+    await store.onModuleDestroy()
+  }
+})
+
 test('recovers a synopsis source independently of malformed ratings and posters', async () => {
   const { MovieMetadataStore } = await import('../src/movie-metadata.js')
   await owner.query("UPDATE film_app.movie_catalog SET synopsis_issue = 'missing-source' WHERE id = 'arrival'")

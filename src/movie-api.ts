@@ -1,32 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { MovieMetadataById } from '../shared/movie-metadata'
-import { genres, roundSize, type Movie, type MovieSelection, type Preference } from './catalog'
+import { isMovie, isMovieId, isRecord } from './movie-data'
+import { roundSize, type Movie, type MovieSelection, type Preference } from './movie-types'
+import { requestDeadline } from './request-deadline'
 
 const metadataPollDelay = 1500
 const initialMetadataPollDelay = 400
 const initialMetadataPollWindow = 2000
 const maxMetadataPollDelay = 45_000
-
-export function isMovieId(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 80 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-export function isMovie(value: unknown): value is Movie {
-  if (!isRecord(value)) return false
-  const { id, title, year, duration, genres: movieGenres, familiarity, synopsis } = value
-  return isMovieId(id)
-    && typeof title === 'string' && title.trim().length > 0
-    && typeof year === 'number' && Number.isSafeInteger(year) && year > 0
-    && (duration === null || (typeof duration === 'number' && Number.isSafeInteger(duration) && duration > 0))
-    && Array.isArray(movieGenres) && movieGenres.length > 0
-    && movieGenres.every(genre => typeof genre === 'string' && Object.hasOwn(genres, genre))
-    && (familiarity === 'known' || familiarity === 'hidden')
-    && typeof synopsis === 'string'
-}
 
 function newRequestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -44,10 +25,11 @@ export async function requestSoloRound(
   const body = JSON.stringify({ requestId: newRequestId(), preference, excludeMovieIds })
 
   for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+    const deadline = requestDeadline(2500, signal)
     try {
       const response = await fetch('/api/movies/solo-rounds', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+        signal: deadline.signal,
       })
       if (response.status === 502 || response.status === 504) continue
       if (!response.ok) return
@@ -60,22 +42,29 @@ export async function requestSoloRound(
         metadata: isRecord(data.metadata) ? readMetadata(data.metadata, data.movies.map(movie => movie.id)) : undefined }
     } catch {
       // Retry with the same round request ID after an interrupted connection.
+    } finally {
+      deadline.clear()
     }
   }
 }
 
 async function fetchMetadata(ids: string[], signal: AbortSignal): Promise<MovieMetadataById> {
   const query = new URLSearchParams({ ids: ids.join(',') })
-  const response = await fetch(`/api/movies/metadata?${query}`, {
-    cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
-  })
-  if (response.status === 408 || response.status === 429 || response.status >= 500) {
-    throw new Error('Movie metadata is temporarily unavailable')
-  }
-  if (!response.ok) return {}
+  const deadline = requestDeadline(5000, signal)
+  try {
+    const response = await fetch(`/api/movies/metadata?${query}`, {
+      cache: 'no-store', signal: deadline.signal,
+    })
+    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+      throw new Error('Movie metadata is temporarily unavailable')
+    }
+    if (!response.ok) return {}
 
-  const data: unknown = await response.json()
-  return isRecord(data) ? readMetadata(data, ids) : {}
+    const data: unknown = await response.json()
+    return isRecord(data) ? readMetadata(data, ids) : {}
+  } finally {
+    deadline.clear()
+  }
 }
 
 function readMetadata(data: Record<string, unknown>, ids: string[]): MovieMetadataById {

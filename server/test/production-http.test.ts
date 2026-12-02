@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { Controller, Get, Module } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
+import type { Pool } from 'pg'
 import { io } from 'socket.io-client'
+import { createApp } from '../src/app.js'
 import { ErrorMonitor } from '../src/error-monitor.js'
 import { configureProductionHttp } from '../src/production-http.js'
 import { RoomEvents } from '../src/room-events.js'
@@ -62,6 +67,54 @@ test('production requires an HTTPS origin and development allows HTTP LAN addres
     await response.json()
   } finally {
     await app.close()
+  }
+})
+
+test('Render serves the built frontend and the API on one hardened origin', async () => {
+  const dist = await mkdtemp(join(tmpdir(), 'film-render-'))
+  let readinessQueries = 0
+  const pool = { query: async () => {
+    readinessQueries++
+    throw new Error('Private database details')
+  } } as unknown as Pool
+  const origin = 'https://film-test.onrender.com'
+  try {
+    await mkdir(join(dist, 'assets'))
+    await Promise.all([
+      writeFile(join(dist, 'index.html'), '<title>Filmest</title>'),
+      writeFile(join(dist, 'assets', 'index-A1234567.js'), 'void 0'),
+    ])
+    const app = await createApp({ pool, publicOrigin: origin, roomSessionSecret: 'a'.repeat(64), production: true, renderDist: dist })
+    try {
+      await app.listen(0, '127.0.0.1')
+      const base = await app.getUrl()
+      const page = await fetch(`${base}/?room=test`)
+      assert.equal(page.status, 200)
+      assert.match(await page.text(), /<title>Filmest<\/title>/)
+      assert.equal(page.headers.get('cache-control'), 'no-cache')
+      const policy = page.headers.get('content-security-policy') ?? ''
+      assert.match(policy, /img-src[^;]+image\.reeldb\.io[^;]+image\.tmdb\.org/)
+      assert.match(policy, /connect-src[^;]+wss:\/\/film-test\.onrender\.com/)
+
+      const asset = await fetch(`${base}/assets/index-A1234567.js`)
+      assert.match(asset.headers.get('cache-control') ?? '', /max-age=31536000, immutable/)
+      assert.equal(await asset.text(), 'void 0')
+      assert.deepEqual(await (await fetch(`${base}/healthz`)).json(), { status: 'ok' })
+      const readiness = await Promise.all(Array.from({ length: 3 }, () => fetch(`${base}/readyz`)))
+      for (const reply of readiness) {
+        assert.equal(reply.status, 503)
+        assert.equal(reply.headers.get('cache-control'), 'no-store')
+        assert.deepEqual(await reply.json(), { status: 'unavailable' })
+      }
+      assert.equal(readinessQueries, 1)
+      const rejected = await fetch(`${base}/api/movies/metadata?ids=%21`)
+      assert.equal(rejected.status, 400)
+      assert.deepEqual(await rejected.json(), { code: 'INVALID_INPUT' })
+    } finally {
+      await app.close()
+    }
+  } finally {
+    await rm(dist, { recursive: true, force: true })
   }
 })
 

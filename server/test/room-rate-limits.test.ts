@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { createServer, request } from 'node:http'
+import { createServer, IncomingMessage, request, ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { Socket } from 'node:net'
 import { test, type TestContext } from 'node:test'
 import { Server } from 'socket.io'
 import { createRoomRateLimits } from '../src/room-rate-limits.js'
@@ -23,6 +24,19 @@ async function startServer(t: TestContext, options?: Parameters<typeof createRoo
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 }
 
+function httpStatus(limits: ReturnType<typeof createRoomRateLimits>, method: string, path: string, source = '192.0.2.1') {
+  const socket = new Socket()
+  Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' })
+  const req = new IncomingMessage(socket)
+  req.method = method
+  req.url = path
+  req.headers['x-forwarded-for'] = source
+  const response = new ServerResponse(req)
+  let reachedHandler = false
+  limits.http(req, response, () => { reachedHandler = true })
+  return reachedHandler ? 204 : response.statusCode
+}
+
 test('rejects surplus room creation before reaching the handler and resets the window', async t => {
   let now = 0
   const base = await startServer(t, { now: () => now })
@@ -42,16 +56,88 @@ test('rejects surplus room creation before reaching the handler and resets the w
   assert.equal((await fetch(`${base}/api/rooms`, { method: 'POST' })).status, 204)
 })
 
-test('trusted proxy requests share a room budget while keeping individual source budgets', async t => {
-  const base = await startServer(t, { trustLoopbackProxy: true })
-  for (let index = 0; index < 30; index++) {
-    const reply = await fetch(`${base}/api/rooms/room-a/join`, { method: 'POST',
-      headers: { 'X-Forwarded-For': `192.0.2.${index + 1}` } })
-    assert.equal(reply.status, 204)
+test('joins from a shared network have a separate early allowance for each invite', () => {
+  const limits = createRoomRateLimits({ proxy: 'loopback' })
+  for (let index = 0; index < 24; index++) {
+    assert.equal(httpStatus(limits, 'POST', '/api/rooms/room-a/join'), 204)
   }
-  const headers = { 'X-Forwarded-For': '192.0.2.31' }
-  assert.equal((await fetch(`${base}/api/rooms/room-%61/join`, { method: 'POST', headers })).status, 429)
-  assert.equal((await fetch(`${base}/api/rooms/room-b/join`, { method: 'POST', headers })).status, 204)
+  assert.equal(httpStatus(limits, 'POST', '/api/rooms/room-%61/join'), 429)
+  assert.equal(httpStatus(limits, 'POST', '/api/rooms/room-a/join', '192.0.2.2'), 204)
+  assert.equal(httpStatus(limits, 'POST', '/api/rooms/room-b/join'), 204)
+})
+
+test('room admission has a shared window independent of the early join allowance', () => {
+  let now = 0
+  const limits = createRoomRateLimits({ now: () => now })
+  for (let index = 0; index < 30; index++) limits.admitRoomJoin('room-a')
+  assert.throws(() => limits.admitRoomJoin('room-a'), { code: 'RATE_LIMITED', retryAfter: 60 })
+  limits.admitRoomJoin('room-b')
+  now += 60_000
+  limits.admitRoomJoin('room-a')
+})
+
+test('individual solo intake and global room creation have independent allowances', () => {
+  let now = 0
+  const limits = createRoomRateLimits({ proxy: 'loopback', now: () => now })
+  for (let index = 0; index < 12; index++) {
+    assert.equal(httpStatus(limits, 'POST', '/api/movies/solo-rounds'), 204)
+  }
+  assert.equal(httpStatus(limits, 'POST', '/api/movies/solo-rounds'), 429)
+  assert.equal(httpStatus(limits, 'POST', '/api/movies/solo-rounds', '192.0.2.2'), 204)
+  for (let index = 0; index < 60; index++) limits.admitRoomCreation()
+  assert.throws(() => limits.admitRoomCreation(), { code: 'RATE_LIMITED', retryAfter: 60 })
+  now += 60_000
+  limits.admitRoomCreation()
+})
+
+test('solo intake limits total validated requests per minute', async () => {
+  let now = 0
+  const limits = createRoomRateLimits({ now: () => now })
+  for (let index = 0; index < 60; index++) assert.equal(await limits.runSolo(async () => true), true)
+  await assert.rejects(limits.runSolo(async () => true), { code: 'RATE_LIMITED', retryAfter: 60 })
+  now += 60_000
+  assert.equal(await limits.runSolo(async () => true), true)
+})
+
+test('solo selection concurrency slots are held until their work settles', async () => {
+  const limits = createRoomRateLimits({ now: () => 0 })
+  for (let index = 0; index < 55; index++) await limits.runSolo(async () => true)
+  const tasks = Array.from({ length: 4 }, () => Promise.withResolvers<void>())
+  const work = tasks.map(task => limits.runSolo(() => task.promise))
+  await assert.rejects(limits.runSolo(async () => true), { code: 'RATE_LIMITED', retryAfter: 1 })
+  await assert.rejects(limits.runSolo(async () => true), { code: 'RATE_LIMITED', retryAfter: 1 })
+  tasks[0].reject(new Error('The selection failed'))
+  await assert.rejects(work[0], /The selection failed/)
+  assert.equal(await limits.runSolo(async () => true), true)
+  for (const task of tasks.slice(1)) task.resolve()
+  await Promise.all(work.slice(1))
+})
+
+test('room polling, metadata reads and room changes have independent network allowances', () => {
+  const limits = createRoomRateLimits({ proxy: 'loopback' })
+  for (let index = 0; index < 600; index++) {
+    assert.equal(httpStatus(limits, 'GET', '/api/rooms/room-a'), 204)
+    assert.equal(httpStatus(limits, 'GET', '/api/movies/metadata?ids=movie-a'), 204)
+  }
+  assert.equal(httpStatus(limits, 'HEAD', '/api/rooms/room-a'), 429)
+  assert.equal(httpStatus(limits, 'HEAD', '/api/movies/metadata?ids=movie-a'), 429)
+  for (let index = 0; index < 300; index++) {
+    assert.equal(httpStatus(limits, 'PUT', '/api/rooms/room-a/votes/movie-a'), 204)
+  }
+  assert.equal(httpStatus(limits, 'POST', '/api/rooms/room-a/presence'), 429)
+  assert.equal(httpStatus(limits, 'GET', '/api/rooms/room-a', '192.0.2.2'), 204)
+})
+
+test('Render room creation budgets follow the managed edge client address', async t => {
+  const base = await startServer(t, { proxy: 'render' })
+  const post = (address: string) => fetch(`${base}/api/rooms`, {
+    method: 'POST', headers: { 'CF-Connecting-IP': address },
+  })
+  for (let index = 0; index < 30; index++) assert.equal((await post('192.0.2.1')).status, 204)
+  const rejected = await post('192.0.2.1')
+  assert.equal(rejected.status, 429)
+  await rejected.text()
+  assert.equal((await post('2001:db8::1')).status, 204)
 })
 
 test('bounds new socket connections without restricting existing polling or upgrades', { timeout: 10_000 }, async t => {

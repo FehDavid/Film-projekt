@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { ArrowLeft, UserRound, X } from 'lucide-react'
 import type { MovieMetadata as ProviderMovieMetadata, MovieMetadataById } from '../shared/movie-metadata'
 import type { RoomErrorCode, RoomSnapshot, RoundSnapshot } from '../shared/rooms'
-import { genres, type Familiarity, type Genre, type Movie, type Preference } from './catalog'
+import { genres, type Familiarity, type Genre, type Movie, type Preference } from './movie-types'
 import { requestSoloRound, useRoundMetadata } from './movie-api'
 import { votes, type RankedMovieResult, type RoundResult, type Vote } from './results'
 import {
@@ -21,6 +21,8 @@ import './flow.css'
 const genreEntries = Object.entries(genres) as [Genre, string][]
 const voteOptions = Object.keys(votes) as Vote[]
 const ratingFormat = new Intl.NumberFormat('hu-HU', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const operatorName = import.meta.env.VITE_PRIVACY_OPERATOR_NAME?.trim()
+const operatorEmail = import.meta.env.VITE_PRIVACY_CONTACT_EMAIL?.trim()
 const familiarityLabels: Record<Familiarity, string> = {
   known: 'Ismert filmet',
   hidden: 'Kevésbé ismert filmet',
@@ -36,7 +38,6 @@ const roomErrors: Record<RoomErrorCode, string> = {
   ROOM_CHANGED: 'A szoba állapota megváltozott. Ellenőrizd a frissített adatokat.',
   HOST_ONLY: 'Ezt csak a házigazda teheti meg.',
   NOT_ENOUGH_PARTICIPANTS: 'A kör indításához legalább két résztvevőnek kell megadnia a becenevét.',
-  ROUND_NOT_STARTED: 'A kör még nem indult el.',
   PREFERENCES_LOCKED: 'A választásodat már rögzítettük.',
   PARTICIPANT_REMOVED: 'A házigazda kihagyott ebből a körből.',
   PARTICIPANT_NOT_REMOVABLE: 'Ez a résztvevő már nem hagyható ki a körből.',
@@ -80,9 +81,7 @@ function App() {
       history.replaceState(history.state, '', url)
       setRoom(null)
       setRoomVoting(false)
-      return
-    }
-    if (location.search) history.replaceState(null, '', location.pathname)
+    } else if (location.search) history.replaceState(null, '', location.pathname)
     setSession(null)
   }
 
@@ -146,10 +145,15 @@ function App() {
         <p>A korábban betöltött IMDb-pontszámok forrása Brian Fritz <a href="https://www.omdbapi.com/" target="_blank" rel="noreferrer">OMDb API-ja</a> is lehet (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a>).</p>
       </section>
       <section className="film-sources" aria-labelledby="privacy-title">
-        <h3 id="privacy-title">A társas mód adatai</h3>
-        <p>A szerver a szoba működéséhez tárolja a becenevet, a műfaji és ismertségi választásokat, a szavazatokat és a munkamenet-token hashét. A böngésző a visszatéréshez eltárolja a saját tokenedet. A kör végén a résztvevők láthatják egymás szavazatait a javasolt filmeknél. A szoba adatai 24 óra játéktevékenység nélküli idő után lejárnak, majd törlődnek.</p>
-        <p>A rendszer az IP-címet a kérések gyakoriságának korlátozásához átmenetileg memóriában kezeli. Az éles proxy hozzáférési naplózása ki van kapcsolva.</p>
+        <h3 id="privacy-title">Adatkezelés</h3>
+        {operatorName && operatorEmail && <p>A Filmest üzemeltetője {operatorName}. Adatkezelési kérdésekben és az adataiddal kapcsolatos kérésekkel ezen a címen keresheted: <a href={`mailto:${operatorEmail}`}>{operatorEmail}</a>.</p>}
+        <p><strong>Egyéni mód.</strong> A szerver megkapja a filmválasztási beállításaidat, az esetleg kizárt filmek azonosítóit és a kérés véletlen azonosítóját. A kiválasztott filmlistát és a kérés azonosítóját 24 óráig őrzi egy esetleges újrapróbáláshoz. Szavazataidat és a játék állását a böngésző az adott lap munkamenetében tárolja.</p>
+        <p><strong>Társas mód.</strong> A szerver a szoba működéséhez tárolja a becenevet, a műfaji és ismertségi választásokat, a szavazatokat és a munkamenet-token hashét. A böngésző a visszatéréshez helyben tárolja a saját tokenedet. A létrehozás és a csatlakozás befejezéséig a böngésző külön kérésazonosítót is tárol az újrapróbáláshoz. A kör végén a résztvevők láthatják egymás szavazatait a javasolt filmeknél.</p>
+        <p>A szoba 24 óra tétlenség után jár le, a korábbi kör pedig az archiválástól számított 24 óra után. A lejárt rekordokat az alkalmazás futása közben törli a rendszer az aktív adatbázisból.</p>
+        <p>A rendszer az IP-címet a kérések korlátozásához átmenetileg memóriában kezeli. A Filmest a hibák típusát, időpontját és HTTP-hibáknál a kérés azonosítóját naplózza a hibák kivizsgálásához.</p>
+        <p>Az éles alkalmazást a Render szolgálja ki. A játékadatokat a Supabase adatbázisa tárolja. <a href="https://render.com/privacy" target="_blank" rel="noreferrer">Render adatvédelmi tájékoztatója</a> · <a href="https://supabase.com/privacy" target="_blank" rel="noreferrer">Supabase adatvédelmi tájékoztatója</a></p>
         <p>A külső poszterek betöltésekor a böngésző a ReelDB vagy a TMDB képkiszolgálójához kapcsolódik. A képkiszolgáló láthatja a böngésző IP-címét.</p>
+        <p>Az adatkezelés miatt panasszal fordulhatsz az illetékes felügyeleti hatósághoz. Magyarországon ez a <a href="https://www.naih.hu/ugyfelszolgalat-kapcsolat" target="_blank" rel="noreferrer">Nemzeti Adatvédelmi és Információszabadság Hatóság</a>.</p>
       </section>
     </dialog>
   </>
@@ -181,7 +185,7 @@ function Home({ onStart, creatingRoom, error }: { onStart: (mode: PlayMode) => v
       {selectedMode === 'group' && error && <p className="flow-alert" role="alert">{error}</p>}
     </div>
     <div className="home-visual">
-      <img className="home-photo" src="./cinema.jpg" alt="Üres moziterem, a vetítő fénye a széksorok fölött" width="1536" height="1024" />
+      <img className="home-photo" src="./cinema.jpg" alt="Üres moziterem, a vetítő fénye a széksorok fölött" width="1536" height="1024" fetchPriority="high" />
     </div>
   </main>
 }
@@ -195,6 +199,7 @@ interface FlowProps {
 function FilmFlow({ session, update, home }: FlowProps) {
   const { stage, movies, ballots, expanded, preference, offset } = session
   const [selecting, setSelecting] = useState(false)
+  const [selectionFailed, setSelectionFailed] = useState(false)
   const selectionRequest = useRef<AbortController | null>(null)
   const currentIndex = Object.keys(ballots).length
   const { familiarity } = preference
@@ -213,6 +218,7 @@ function FilmFlow({ session, update, home }: FlowProps) {
     selectionRequest.current?.abort()
     selectionRequest.current = null
     setSelecting(false)
+    setSelectionFailed(false)
     if (stage === 'familiarity') update({ ...session, stage: 'genres' })
     else home()
   }
@@ -223,13 +229,18 @@ function FilmFlow({ session, update, home }: FlowProps) {
     const request = new AbortController()
     selectionRequest.current = request
     setSelecting(true)
+    setSelectionFailed(false)
 
     try {
       const previousIds = stage === 'results' ? movies.map(movie => movie.id) : []
       const selection = await requestSoloRound({ genres: preference.genres, familiarity }, request.signal, previousIds)
+      if (request.signal.aborted) return
+      const next = await beginVoting(session, nextOffset, selection)
       if (!request.signal.aborted) {
-        update(current => current === session ? beginVoting(current, nextOffset, selection) : current)
+        update(current => current === session ? next : current)
       }
+    } catch {
+      if (!request.signal.aborted) setSelectionFailed(true)
     } finally {
       if (selectionRequest.current === request) {
         selectionRequest.current = null
@@ -279,6 +290,7 @@ function FilmFlow({ session, update, home }: FlowProps) {
         </button>
       </div>
     </>}
+    {selectionFailed && <p className="flow-alert" role="alert">Nem sikerült összeállítani a válogatást. Próbáld újra.</p>}
   </main>
 }
 
@@ -366,6 +378,7 @@ interface RoomFlowProps {
 
 function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlowProps) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(initialSnapshot ?? null)
+  const appliedSnapshot = useRef(snapshot)
   const [loadError, setLoadError] = useState('')
   const [terminal, setTerminal] = useState<TerminalRoomError>()
   const [actionError, setActionError] = useState<{
@@ -381,7 +394,7 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
   const [familiarity, setFamiliarity] = useState<Familiarity | null>(null)
   const actionInFlight = useRef<AbortController | null>(null)
   const main = useRef<HTMLElement>(null)
-  const trimmedNickname = nickname.trim()
+  const trimmedNickname = nickname.normalize('NFC').trim()
   const nicknameTooLong = Array.from(trimmedNickname).length > 24
   const viewer = snapshot?.viewer
   const token = viewer ? readRoomToken(code) : null
@@ -423,13 +436,18 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
     && (actionError.action !== 'vote' || actionError.movieId === nextMovieId) ? actionError.message : null
 
   const updateSnapshot = useCallback((next: RoomSnapshot) => {
-    setSnapshot(current => current && (current.revision > next.revision
-      || (current.revision === next.revision && current.viewer && !next.viewer)) ? current : next)
+    const current = appliedSnapshot.current
+    if (current && (current.revision > next.revision || (current.viewer && !next.viewer))) return
+    appliedSnapshot.current = next
+    setSnapshot(next)
     setNeedsSync(false)
   }, [])
 
-  const { httpUnavailable, liveUnavailable, refresh } = useRoomUpdates(code, token, Boolean(snapshot) && !terminal,
-    updateSnapshot, setTerminal)
+  const getRevision = useCallback(() => appliedSnapshot.current?.revision ?? -1, [])
+  const isSaving = useCallback(() => actionInFlight.current !== null, [])
+  const { httpUnavailable, liveUnavailable, refresh, flushChanges } = useRoomUpdates(code, token, Boolean(snapshot) && !terminal, {
+    getRevision, isSaving, onSnapshot: updateSnapshot, onTerminal: setTerminal,
+  })
 
   useEffect(() => () => actionInFlight.current?.abort(), [])
 
@@ -535,7 +553,10 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
       setActionError({ action, stage: snapshot.stage, roundId: snapshot.roundId, movieId, message })
     } finally {
       actionInFlight.current = null
-      if (!signal.aborted) setPending(null)
+      if (!signal.aborted) {
+        setPending(null)
+        flushChanges()
+      }
     }
   }
 
@@ -968,6 +989,17 @@ function useAssemblyMessage(waiting: boolean) {
 }
 
 const unavailableMobilePosters = new Set<string>()
+const connectedPosterOrigins = new Set<string>()
+
+function preconnectPoster(url: string) {
+  const origin = url.match(/^https:\/\/(?:image\.reeldb\.io|image\.tmdb\.org)(?=\/)/)?.[0]
+  if (!origin || connectedPosterOrigins.has(origin)) return
+  connectedPosterOrigins.add(origin)
+  const link = document.createElement('link')
+  link.rel = 'preconnect'
+  link.href = origin
+  document.head.append(link)
+}
 
 function preferredPosterUrl(url: string | null | undefined) {
   if (!url || !matchMedia('(width < 37rem)').matches || unavailableMobilePosters.has(url)) return url
@@ -993,6 +1025,7 @@ function useFirstPoster(roundKey: string | number | null, metadata: ProviderMovi
       if (!pending) setReadyRound(roundKey)
       return
     }
+    preconnectPoster(url)
     const image = new Image()
     image.fetchPriority = 'high'
     const done = () => setReadyRound(roundKey)
@@ -1017,6 +1050,7 @@ function useNextPoster(url: string | null | undefined, preparing: boolean) {
   const preferred = preferredPosterUrl(url)
   useEffect(() => {
     if (!url || !preferred || preparing) return
+    preconnectPoster(preferred)
     const image = new Image()
     image.fetchPriority = 'low'
     if (preferred !== url) image.onerror = () => {

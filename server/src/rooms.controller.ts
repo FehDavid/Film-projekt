@@ -2,17 +2,23 @@ import { Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patc
 import { EmptyRoomBody, NicknameBody, RoomBody, RoundActionBody, RoundPreferenceBody, StartRoomBody, VoteBody } from './room-dto.js'
 import { bearerHash, readMovieId, readNickname, readParticipantId, readPreference, readRoundId, readStartRoom,
   readVote, roomCode, tokenHash } from './room-input.js'
+import { ROOM_RATE_LIMITS, type RoomRateLimits } from './room-rate-limits.js'
 import { RoomSessions } from './room-sessions.js'
 import { Rooms } from './rooms.js'
 
 @Controller('api/rooms')
 export class RoomsController {
-  constructor(@Inject(Rooms) private readonly rooms: Rooms, @Inject(RoomSessions) private readonly sessions: RoomSessions) {}
+  constructor(
+    @Inject(Rooms) private readonly rooms: Rooms,
+    @Inject(RoomSessions) private readonly sessions: RoomSessions,
+    @Inject(ROOM_RATE_LIMITS) private readonly limits: RoomRateLimits,
+  ) {}
 
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(@Headers('idempotency-key') idempotencyKey: string | undefined, @RoomBody(EmptyRoomBody) _body: EmptyRoomBody) {
     const token = this.sessions.issue('create', idempotencyKey)
+    this.limits.admitRoomCreation()
     return { room: await this.rooms.create(tokenHash(token)), token }
   }
 
@@ -28,7 +34,7 @@ export class RoomsController {
   async join(@Param('code') code: string, @Headers('idempotency-key') idempotencyKey: string | undefined, @RoomBody(NicknameBody) body: NicknameBody) {
     const roomId = roomCode(code)
     const token = this.sessions.issue(`join:${roomId}`, idempotencyKey)
-    return { room: await this.rooms.join(roomId, tokenHash(token), readNickname(body)), token }
+    return { room: await this.rooms.join(roomId, tokenHash(token), readNickname(body), () => this.limits.admitRoomJoin(roomId)), token }
   }
 
   @Patch(':code/me')

@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: filmest
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    autoDeployTrigger: commit
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run start:server
+    healthCheckPath: /readyz
+    envVars:
+      - key: DEPLOY_TARGET
+        value: render
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL_CA
+        value: server/prod-ca-2021.crt
+      - key: ROOM_SESSION_SECRET
+        sync: false
+      - key: VITE_PRIVACY_OPERATOR_NAME
+        sync: false
+      - key: VITE_PRIVACY_CONTACT_EMAIL
+        sync: false

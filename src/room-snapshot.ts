@@ -1,12 +1,11 @@
 import type { RoomErrorCode, RoomSnapshot, RoomStage } from '../shared/rooms'
-import { genres } from './catalog'
-import { isMovie, isMovieId, isRecord } from './movie-api'
+import { isFamiliarity, isGenre, isMovie, isMovieId, isMovieMetadataById, isRecord } from './movie-data'
 import { votes } from './results'
 
 const roomStages = new Set<unknown>(['lobby', 'genres', 'movies', 'closed'] satisfies RoomStage[])
 const roomCodes = new Set<unknown>([
   'AUTH_REQUIRED', 'INVALID_INPUT', 'ROOM_NOT_FOUND', 'ROOM_FULL', 'ROOM_STARTED', 'ROOM_CHANGED', 'HOST_ONLY',
-  'NOT_ENOUGH_PARTICIPANTS', 'ROUND_NOT_STARTED', 'PREFERENCES_LOCKED', 'PARTICIPANT_REMOVED',
+  'NOT_ENOUGH_PARTICIPANTS', 'PREFERENCES_LOCKED', 'PARTICIPANT_REMOVED',
   'PARTICIPANT_NOT_REMOVABLE', 'VOTING_NOT_OPEN', 'MOVIE_NOT_IN_ROUND', 'VOTE_OUT_OF_ORDER', 'VOTE_CONFLICT',
   'TOKEN_CONFLICT', 'RATE_LIMITED', 'SERVICE_UNAVAILABLE',
 ] satisfies RoomErrorCode[])
@@ -28,17 +27,7 @@ function isMember(value: unknown, allowUnnamed = false): value is Record<string,
 }
 
 function isPreference(value: unknown): boolean {
-  return isRecord(value) && Array.isArray(value.genres)
-    && value.genres.every(genre => typeof genre === 'string' && Object.hasOwn(genres, genre))
-    && (value.familiarity === 'known' || value.familiarity === 'hidden' || value.familiarity === 'any')
-}
-
-function isMetadata(value: unknown): boolean {
-  return isRecord(value) && Object.entries(value).every(([id, entry]) =>
-    isMovieId(id) && isRecord(entry) && (entry.posterUrl === null || typeof entry.posterUrl === 'string')
-    && (entry.imdbRating === null || (typeof entry.imdbRating === 'number' && Number.isFinite(entry.imdbRating)))
-    && (entry.pending === undefined || typeof entry.pending === 'boolean'),
-  )
+  return isRecord(value) && Array.isArray(value.genres) && value.genres.every(isGenre) && isFamiliarity(value.familiarity)
 }
 
 function isRankedMovie(value: unknown): boolean {
@@ -65,7 +54,7 @@ function isRound(value: unknown): boolean {
       && typeof participant.removed === 'boolean' && typeof participant.voteCompleted === 'boolean')
     && (value.myPreference === null || isPreference(value.myPreference))
     && Array.isArray(value.movies) && value.movies.every(isMovie)
-    && (value.metadata === undefined || isMetadata(value.metadata))
+    && (value.metadata === undefined || isMovieMetadataById(value.metadata))
     && typeof value.expanded === 'boolean' && typeof value.viewerRemoved === 'boolean'
     && (value.voting === null || isVoting(value.voting)) && (value.result === null || isResult(value.result))
 }

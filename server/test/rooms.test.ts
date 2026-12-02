@@ -300,9 +300,9 @@ test('starts a solo round from the database catalog and reuses the list on retry
   const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
   await owner.connect()
   try {
-    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity, synopsis)
       SELECT 'catalog-test-' || n, 'tt900000' || n, 'Tesztfilm ' || n, 2020,
-        ARRAY['crime','scifi','romance']::text[], 'known' FROM generate_series(1,10) AS n`)
+        ARRAY['crime','scifi','romance']::text[], 'known', 'Leírás: Tesztfilm ' || n FROM generate_series(1,10) AS n`)
     await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
       VALUES ('refresh-old', 'tt99999001', 'Old Story', 1989, ARRAY['crime','scifi','romance'], 'known'),
         ('refresh-banned', 'tt1273235', 'Szerb film', 2010, ARRAY['crime','scifi','romance'], 'known')`)
@@ -313,6 +313,7 @@ test('starts a solo round from the database catalog and reuses the list on retry
     assert.equal(first.movies.length, 10)
     assert.equal(new Set(first.movies.map((movie: { id: string }) => movie.id)).size, 10)
     assert(first.movies.every((movie: { id: string; duration: number | null }) => movie.id.startsWith('catalog-test-') && movie.duration === null))
+    assert(first.movies.every((movie: { title: string; synopsis: string }) => movie.synopsis === `Leírás: ${movie.title}`))
   } finally {
     await owner.query(`DELETE FROM film_app.movie_catalog WHERE id LIKE 'catalog-test-%' OR id LIKE 'refresh-%'`).catch(() => {})
     await owner.end()
@@ -807,6 +808,10 @@ test('upgrades existing rounds and opens voting on an already frozen movie list'
   const { createApp } = await import('../src/app.js')
   const upgradedApp = await createApp({ pool: upgradedPool, publicOrigin })
   try {
+    const { rows: [presence] } = await upgradedPool.query<{ initialized: number }>(
+      'SELECT count(last_seen_at)::int AS initialized FROM film_app.participants',
+    )
+    assert.equal(presence.initialized, 4)
     await upgradedApp.listen(0, '127.0.0.1')
     const url = `${await upgradedApp.getUrl()}/api/rooms/legacy-started`
     const headers = { Authorization: `Bearer ${host}` }
@@ -918,6 +923,36 @@ test('reconnects automatically to the same room after a graceful server restart'
   }
 })
 
+test('ten players on one network can finish a round across polling, WebSocket and reconnect', { timeout: 15_000 }, async () => {
+  const { host, guests, path, roundId } = await prepareRound(9)
+  const members = [host, ...guests.map(({ token }) => token)]
+  const sockets = members.map((token, index) => connect(path.slice(1), token, false, index % 2 ? 'polling' : 'websocket'))
+  try {
+    await Promise.all(sockets.map(connected))
+    const updates = Promise.all(sockets.map(change))
+    await Promise.all(members.map(token => room('PUT', `${path}/preferences`, token, { ...hostPreference, roundId })))
+    await updates
+
+    const { round } = await room('GET', path, host)
+    assert.equal(round?.movies.length, 10)
+    const cast = (token: string, id: string) => room('PUT', `${path}/votes/${encodeURIComponent(id)}`, token, { vote: 'watch', roundId })
+    await Promise.all(members.map(token => cast(token, round!.movies[0].id)))
+
+    sockets[1].disconnect()
+    await connected(sockets[1])
+    assert.equal((await room('GET', path, members[1])).round?.voting?.nextMovieId, round!.movies[1].id)
+    for (const { id } of round!.movies.slice(1)) await Promise.all(members.map(token => cast(token, id)))
+
+    const results = await Promise.all(members.map(token => room('GET', path, token)))
+    const result = results[0].round?.result
+    assert.equal(result?.completed, 10)
+    assert.equal(result.shortlist.length, 3)
+    for (const snapshot of results) assert.deepEqual(snapshot.round?.result, result)
+  } finally {
+    for (const socket of sockets) socket.disconnect()
+  }
+})
+
 test('queues only the frozen films after the last preference and lets voting begin while enrichment waits', async () => {
   const { createApp } = await import('../src/app.js')
   const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
@@ -975,18 +1010,38 @@ test('queues only the frozen films after the last preference and lets voting beg
   }
 })
 
-test('reports migration failure when the runtime credential cannot reach the schema', () => {
+test('invalid runtime credentials fail before creating the application schema', async () => {
+  const database = `migration_preflight_${randomUUID().replaceAll('-', '')}`
+  const administrator = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
+  const adminUrl = new URL(migrationEnvironment.MIGRATION_DATABASE_URL!)
   const wrongUrl = new URL(migrationEnvironment.DATABASE_URL!)
+  adminUrl.pathname = `/${database}`
+  wrongUrl.pathname = `/${database}`
   wrongUrl.password = newToken()
-  assert.throws(() => execFileSync(process.execPath, ['server/scripts/migrate.mjs'], {
-    env: { ...migrationEnvironment, DATABASE_URL: wrongUrl.href },
-    stdio: 'pipe',
-  }), { status: 1 })
+  await administrator.connect()
+  try {
+    await administrator.query(`CREATE DATABASE ${administrator.escapeIdentifier(database)}`)
+    assert.throws(() => execFileSync(process.execPath, ['server/scripts/migrate.mjs'], {
+      env: { ...migrationEnvironment, MIGRATION_DATABASE_URL: adminUrl.href, DATABASE_URL: wrongUrl.href },
+      stdio: 'pipe',
+    }), { status: 1 })
+    const probe = new Client({ connectionString: adminUrl.href })
+    await probe.connect()
+    try {
+      const { rows: [state] } = await probe.query("SELECT to_regnamespace('film_app') AS schema")
+      assert.equal(state.schema, null)
+    } finally {
+      await probe.end()
+    }
+  } finally {
+    await administrator.query(`DROP DATABASE IF EXISTS ${administrator.escapeIdentifier(database)}`)
+    await administrator.end()
+  }
 })
 
-function connect(code: string, token: string, reconnection = false) {
+function connect(code: string, token: string, reconnection = false, transport: 'websocket' | 'polling' = 'websocket') {
   return io(baseUrl, {
-    transports: ['websocket'], auth: { code, token: issuedTokens.get(token) ?? token },
+    transports: [transport], auth: { code, token: issuedTokens.get(token) ?? token },
     extraHeaders: { Origin: publicOrigin }, reconnection,
     autoConnect: false,
   })

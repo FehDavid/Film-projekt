@@ -55,6 +55,12 @@ class SynopsisProviderPause extends Error {
   }
 }
 
+class SynopsisQuotaError extends Error {
+  constructor(cause: unknown) {
+    super('The synopsis quota could not be reserved.', { cause })
+  }
+}
+
 function retryAfterMs(header: string | null): number {
   if (!header) return 60_000
   const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now()
@@ -226,13 +232,17 @@ export async function processMovieSynopsis(
       if (waitMs > 0) return { kind: 'idle', waitMs }
     }
     const beforeRequest = quota ? async () => {
-      let waitMs = await getGeminiQuotaWait(db, quota)
-      while (waitMs > 0) {
-        await delay(waitMs, undefined, { signal: shutdown })
-        waitMs = await getGeminiQuotaWait(db, quota)
+      try {
+        let waitMs = await getGeminiQuotaWait(db, quota)
+        while (waitMs > 0) {
+          await delay(waitMs, undefined, { signal: shutdown })
+          waitMs = await getGeminiQuotaWait(db, quota)
+        }
+        shutdown.throwIfAborted()
+        await recordGeminiSynopsisRequest(db)
+      } catch (error) {
+        throw new SynopsisQuotaError(error)
       }
-      shutdown.throwIfAborted()
-      await recordGeminiSynopsisRequest(db)
     } : undefined
 
     const movies = first.synopsis_attempts === 0 ? candidates.filter(movie => movie.synopsis_attempts === 0) : [first]
@@ -243,6 +253,7 @@ export async function processMovieSynopsis(
         : new Map([[first.imdb_id, await generateSynopsis(first, config, shutdown, fetcher, beforeRequest)]])
     } catch (error) {
       if (shutdown.aborted) return { kind: 'idle' }
+      if (error instanceof SynopsisQuotaError) throw error.cause
       if (error instanceof SynopsisProviderPause) {
         await db.query(`UPDATE film_app.movie_synopsis_provider_gate SET cooldown_until = GREATEST(
           cooldown_until, clock_timestamp() + $1::double precision * interval '1 millisecond') WHERE singleton`,

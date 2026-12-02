@@ -197,6 +197,35 @@ test('Gemini pauses the queue for a model configuration error without consuming 
   }
 })
 
+test('a Gemini quota reservation failure leaves the title available for the worker to retry', async () => {
+  await owner.query(`INSERT INTO film_app.movie_catalog
+      (id, imdb_id, title, year, genres, familiarity, synopsis_source, synopsis_attempts)
+    VALUES ('a', 'tt0000001', 'Title', 2010, ARRAY['drama'], 'known', 'Plot', 2)`)
+  await owner.query('REVOKE INSERT ON film_app.gemini_synopsis_requests FROM film_app_runtime')
+  const quota = { requestsPerMinute: 10, requestsPerDay: 10 }
+  const signal = new AbortController().signal
+  let providerCalls = 0
+  try {
+    await assert.rejects(processMovieSynopsis(runtime, { ...gemini, quota }, signal, async () => {
+      providerCalls++
+      return geminiReply('SKIP')
+    }), { code: '42501' })
+    assert.equal(providerCalls, 0)
+    const { rows: [title] } = await owner.query(`SELECT synopsis_attempts, synopsis_issue, synopsis_next_attempt_at
+      FROM film_app.movie_catalog WHERE id = 'a'`)
+    assert.deepEqual(title, { synopsis_attempts: 2, synopsis_issue: null, synopsis_next_attempt_at: null })
+  } finally {
+    await owner.query('GRANT INSERT ON film_app.gemini_synopsis_requests TO film_app_runtime')
+  }
+
+  const step = await processMovieSynopsis(runtime, { ...gemini, quota }, signal, async () => {
+    providerCalls++
+    return geminiReply(providerCalls === 1 ? draft : 'PASS')
+  })
+  assert.equal(step.kind, 'worked')
+  assert.equal((await owner.query("SELECT synopsis FROM film_app.movie_catalog WHERE id = 'a'")).rows[0].synopsis, draft)
+})
+
 test('allows subsequent titles to publish during a retry and retires the failing title after three attempts', async () => {
   const { processMovieSynopsis } = await import('../src/movie-synopsis.js')
   await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity, synopsis_source)

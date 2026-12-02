@@ -318,13 +318,21 @@ export async function fetchCatalogSnapshot(
   ])
   await verifyAnimation()
   let pending = fullPages
-  for (let offset = pageSize; pending.length && !snapshot.failedPages.length; offset += pageSize) {
-    const { movies } = selectCatalogMovies(
+  for (let offset = pageSize; !snapshot.failedPages.length; offset += pageSize) {
+    const { movies, retainedCount } = selectCatalogMovies(
       catalogBindingsWithReleaseEvidence(snapshot), target, lastYear, existing, new Set(snapshot.animatedImdbIds),
     )
-    if (movies.length >= target && (target < catalogTarget || catalogCoverage(movies).every(
-      ({ total, known, hidden }) => total >= minimumGenreCoverage && known && hidden,
-    ))) break
+    const insufficient = target < catalogTarget ? [] : catalogCoverage(movies).filter(
+      ({ total, known, hidden }) => total < minimumGenreCoverage || !known || !hidden,
+    )
+    if (movies.length >= target && !insufficient.length) break
+    if (retainedCount >= target) {
+      const genres = insufficient.map(({ genre, total, known, hidden }) =>
+        `${genre} (${total} total, ${known} known, ${hidden} hidden)`).join(', ')
+      throw new Error(`The retained titles fill the catalog. Genre coverage is insufficient for ${genres}. ` +
+        'Review these genres or free catalog slots before retrying.')
+    }
+    if (!pending.length) break
     const next: GenrePeriod[] = []
     for (let index = 0; index < pending.length; index += 2) {
       const batch = pending.slice(index, index + 2)

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { io } from 'socket.io-client'
 import type { RoomSnapshot } from '../shared/rooms'
 import { getRoom, pingRoomPresence, RoomError } from './room-api'
 
@@ -13,133 +12,201 @@ const pollDelay = 2500
 const maxRetryDelay = 30_000
 const heartbeatDelay = 60_000
 
-export function useRoomUpdates(
-  code: string, token: string | null, enabled: boolean,
-  onSnapshot: (snapshot: RoomSnapshot) => void, onTerminal: (error: TerminalRoomError) => void,
+interface RoomSocket {
+  active: boolean
+  connected: boolean
+  connect(): void
+  disconnect(): void
+  removeAllListeners(): void
+  on(event: 'connect' | 'disconnect' | 'connect_error', listener: () => void): void
+  on(event: 'room:changed', listener: (event: { revision: number }) => void): void
+}
+
+interface RoomUpdateCallbacks {
+  getRevision: () => number
+  isSaving: () => boolean
+  onSnapshot: (snapshot: RoomSnapshot) => void
+  onTerminal: (error: TerminalRoomError) => void
+  onHttpUnavailable: (unavailable: boolean) => void
+  onLiveUnavailable: (unavailable: boolean) => void
+}
+
+async function loadRoomSocket(code: string, token: string): Promise<RoomSocket> {
+  const { io } = await import('socket.io-client')
+  return io({ auth: { code, token }, autoConnect: false, timeout: 4000 })
+}
+
+export function subscribeRoomUpdates(
+  code: string, token: string | null, callbacks: RoomUpdateCallbacks, loadSocket = loadRoomSocket,
 ) {
-  const [httpUnavailable, setHttpUnavailable] = useState(false)
-  const [liveUnavailable, setLiveUnavailable] = useState(false)
-  const refreshRoom = useRef<() => void>(undefined)
-  const refresh = useCallback(() => refreshRoom.current?.(), [])
+  const { getRevision, isSaving, onSnapshot, onTerminal, onHttpUnavailable, onLiveUnavailable } = callbacks
+  const lifetime = new AbortController()
+  const { signal } = lifetime
+  let socket: RoomSocket | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let refreshing = false
+  let queuedRefresh = false
+  let announcedRevision = -1
+  let retryDelay = pollDelay
+  let socketRetryDelay = pollDelay
+  let socketRetryAt = 0
+  let heartbeatInFlight = false
 
-  useEffect(() => {
-    if (!enabled) return
-    const socket = token ? io({ auth: { code, token }, autoConnect: false, timeout: 4000 }) : null
-    const lifetime = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let refreshing = false
-    let queuedRefresh = false
-    let retryDelay = pollDelay
-    let socketRetryDelay = pollDelay
-    let socketRetryAt = 0
-    let heartbeatInFlight = false
+  function reportTerminal(error: unknown) {
+    const terminal = terminalRoomError(error)
+    if (!terminal || signal.aborted) return false
+    lifetime.abort()
+    onTerminal(terminal)
+    return true
+  }
 
-    function reportTerminal(error: unknown) {
-      const terminal = terminalRoomError(error)
-      if (!terminal || lifetime.signal.aborted) return false
-      lifetime.abort()
-      onTerminal(terminal)
-      return true
+  async function heartbeat() {
+    if (!token || signal.aborted || heartbeatInFlight) return
+    heartbeatInFlight = true
+    try {
+      await pingRoomPresence(code, token, signal)
+    } catch (error) {
+      reportTerminal(error)
+    } finally {
+      heartbeatInFlight = false
+    }
+  }
+
+  async function read() {
+    clearTimeout(timer)
+    if (signal.aborted || document.hidden) return
+    if (refreshing) {
+      queuedRefresh = true
+      return
     }
 
-    async function heartbeat() {
-      if (!token || lifetime.signal.aborted || heartbeatInFlight) return
-      heartbeatInFlight = true
-      try {
-        await pingRoomPresence(code, token, lifetime.signal)
-      } catch (error) {
-        reportTerminal(error)
-      } finally {
-        heartbeatInFlight = false
-      }
-    }
-
-    async function read() {
-      clearTimeout(timer)
-      if (lifetime.signal.aborted || document.hidden) return
-      if (refreshing) {
-        queuedRefresh = true
-        return
-      }
-
-      refreshing = true
-      let failed = false
-      try {
-        const next = await getRoom(code, token, lifetime.signal)
-        if (lifetime.signal.aborted) return
-        onSnapshot(next)
-        setHttpUnavailable(false)
-        setLiveUnavailable(Boolean(socket && !socket.connected))
-        retryDelay = pollDelay
-      } catch (error) {
-        if (lifetime.signal.aborted) return
-        if (reportTerminal(error)) return
-        failed = true
-        setHttpUnavailable(true)
-      } finally {
-        refreshing = false
-        if (!lifetime.signal.aborted && !document.hidden) {
-          if (queuedRefresh) {
-            queuedRefresh = false
-            void read()
-          } else if (failed || !socket?.connected) {
-            timer = setTimeout(tick, retryDelay)
-            if (failed) retryDelay = Math.min(retryDelay * 2, maxRetryDelay)
-          }
+    refreshing = true
+    const expectedRevision = announcedRevision
+    let caughtUp = false
+    try {
+      const next = await getRoom(code, token, signal)
+      if (signal.aborted) return
+      onSnapshot(next)
+      onHttpUnavailable(false)
+      onLiveUnavailable(Boolean(token && !socket?.connected))
+      caughtUp = next.revision >= expectedRevision
+      if (caughtUp) retryDelay = pollDelay
+    } catch (error) {
+      if (signal.aborted || reportTerminal(error)) return
+      onHttpUnavailable(true)
+    } finally {
+      refreshing = false
+      if (!signal.aborted && !document.hidden) {
+        if (queuedRefresh) {
+          queuedRefresh = false
+          void read()
+        } else if (!caughtUp || !socket?.connected) {
+          timer = setTimeout(tick, retryDelay)
+          if (!caughtUp) retryDelay = Math.min(retryDelay * 2, maxRetryDelay)
+        } else {
+          flushChanges()
         }
       }
     }
+  }
 
-    function tick() {
-      if (lifetime.signal.aborted) return
-      if (socket && !socket.connected && !socket.active && Date.now() >= socketRetryAt) {
-        socketRetryAt = Date.now() + socketRetryDelay
-        socketRetryDelay = Math.min(socketRetryDelay * 2, maxRetryDelay)
-        socket.connect()
-      }
-      void read()
+  function flushChanges() {
+    // A mutation returns its own snapshot and may cover its Socket.IO notification.
+    if (!refreshing && !isSaving() && announcedRevision > getRevision()) void read()
+  }
+
+  function changed(event: { revision: number }) {
+    if (!Number.isSafeInteger(event?.revision) || event.revision <= announcedRevision) return
+    announcedRevision = event.revision
+    flushChanges()
+  }
+
+  function connectSocket() {
+    if (socket && !socket.connected && !socket.active && Date.now() >= socketRetryAt) {
+      socketRetryAt = Date.now() + socketRetryDelay
+      socketRetryDelay = Math.min(socketRetryDelay * 2, maxRetryDelay)
+      socket.connect()
     }
+  }
 
-    function connected() {
-      socketRetryAt = 0
-      socketRetryDelay = pollDelay
-      setLiveUnavailable(false)
-      void read()
+  function tick() {
+    if (signal.aborted) return
+    connectSocket()
+    void read()
+  }
+
+  function connected() {
+    socketRetryAt = 0
+    socketRetryDelay = pollDelay
+    onLiveUnavailable(false)
+    void read()
+  }
+
+  function disconnected() {
+    onLiveUnavailable(true)
+    void read()
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) clearTimeout(timer)
+    else {
+      void heartbeat()
+      tick()
     }
+  }
 
-    function disconnected() {
-      setLiveUnavailable(true)
-      void read()
-    }
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  const heartbeatTimer = token ? setInterval(heartbeat, heartbeatDelay) : undefined
+  void heartbeat()
+  if (!document.hidden) timer = setTimeout(tick, pollDelay)
+  if (token) {
+    void loadSocket(code, token).then(next => {
+      if (signal.aborted) return
+      socket = next
+      socket.on('connect', connected)
+      socket.on('room:changed', changed)
+      socket.on('disconnect', disconnected)
+      socket.on('connect_error', disconnected)
+      connectSocket()
+    }).catch(() => {
+      if (!signal.aborted) onLiveUnavailable(true)
+    })
+  }
 
-    function onVisibilityChange() {
-      if (document.hidden) clearTimeout(timer)
-      else {
-        void heartbeat()
-        tick()
-      }
-    }
+  function stop() {
+    lifetime.abort()
+    clearTimeout(timer)
+    clearInterval(heartbeatTimer)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    socket?.removeAllListeners()
+    socket?.disconnect()
+  }
 
-    refreshRoom.current = tick
-    socket?.on('connect', connected)
-    socket?.on('room:changed', read)
-    socket?.on('disconnect', disconnected)
-    socket?.on('connect_error', disconnected)
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    const heartbeatTimer = token ? setInterval(heartbeat, heartbeatDelay) : undefined
-    void heartbeat()
-    tick()
+  return { refresh: tick, flushChanges, stop }
+}
 
+export function useRoomUpdates(
+  code: string, token: string | null, enabled: boolean,
+  { getRevision, isSaving, onSnapshot, onTerminal }: Omit<RoomUpdateCallbacks, 'onHttpUnavailable' | 'onLiveUnavailable'>,
+) {
+  const [httpUnavailable, setHttpUnavailable] = useState(false)
+  const [liveUnavailable, setLiveUnavailable] = useState(false)
+  const subscription = useRef<ReturnType<typeof subscribeRoomUpdates>>(undefined)
+  const refresh = useCallback(() => subscription.current?.refresh(), [])
+  const flushChanges = useCallback(() => subscription.current?.flushChanges(), [])
+
+  useEffect(() => {
+    if (!enabled) return
+    const connection = subscribeRoomUpdates(code, token, {
+      getRevision, isSaving, onSnapshot, onTerminal,
+      onHttpUnavailable: setHttpUnavailable, onLiveUnavailable: setLiveUnavailable,
+    })
+    subscription.current = connection
     return () => {
-      lifetime.abort()
-      clearTimeout(timer)
-      clearInterval(heartbeatTimer)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
-      socket?.removeAllListeners()
-      socket?.disconnect()
-      refreshRoom.current = undefined
+      connection.stop()
+      subscription.current = undefined
     }
-  }, [code, enabled, onSnapshot, onTerminal, token])
+  }, [code, enabled, getRevision, isSaving, onSnapshot, onTerminal, token])
 
-  return { httpUnavailable, liveUnavailable, refresh }
+  return { httpUnavailable, liveUnavailable, refresh, flushChanges }
 }

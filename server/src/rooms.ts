@@ -21,6 +21,7 @@ interface LockedRoom {
   id: string
   stage: RoomStage
   revision: number
+  requiresStartRevision: boolean
 }
 
 interface Membership extends Viewer {
@@ -28,7 +29,8 @@ interface Membership extends Viewer {
 }
 
 type DepartingMember = Pick<Membership, 'id' | 'role'> & { hash: string }
-type MaintenanceRoom = LockedRoom & { code: string; roundId: string }
+type MaintenanceRoom = Pick<LockedRoom, 'id' | 'stage'> & { code: string; roundId: string }
+type RoomMutation = boolean | 'metadata-queued'
 
 interface RoundEntry {
   id: string
@@ -38,6 +40,8 @@ interface RoundEntry {
 
 const ROOM_CAPACITY = 10
 const MAINTENANCE_BATCH_SIZE = 25
+const RETENTION_MAX_BATCHES = 5
+const RETENTION_BUDGET_MS = 5_000
 
 export class Rooms {
   constructor(
@@ -52,7 +56,7 @@ export class Rooms {
   ) {}
 
   async startSoloRound(requestId: string, preference: Preference, excludeMovieIds: readonly string[] = []): Promise<MovieSelection> {
-    const selection = await this.transaction(async client => {
+    const { selection, metadataQueued } = await this.transaction(async client => {
       await this.lockToken(client, `solo:${requestId}`)
       const { rows: [previous] } = await client.query<{ selection: MovieSelection }>(
         `WITH expired AS (
@@ -61,15 +65,15 @@ export class Rooms {
          SELECT selection FROM film_app.solo_movie_rounds WHERE request_id = $1 AND expires_at > statement_timestamp()`,
         [requestId],
       )
-      if (previous) return previous.selection
+      if (previous) return { selection: previous.selection, metadataQueued: false }
 
       const selection = await this.selectFromCatalog(client, [preference], excludeMovieIds)
       await client.query('INSERT INTO film_app.solo_movie_rounds (request_id, selection) VALUES ($1, $2)',
         [requestId, JSON.stringify(selection)])
-      await this.metadata.enqueue(client, selection.movies.map(movie => movie.id))
-      return selection
+      const metadataQueued = await this.metadata.enqueue(client, selection.movies.map(movie => movie.id))
+      return { selection, metadataQueued }
     })
-    this.metadata.wake()
+    if (metadataQueued) this.metadata.wake()
     const metadata = await this.metadata.list(selection.movies.map(movie => movie.id))
     return Object.keys(metadata).length ? { ...selection, metadata } : selection
   }
@@ -112,30 +116,36 @@ export class Rooms {
   }
 
   async touchPresence(code: string, hash: string): Promise<void> {
-    await this.transaction(async client => {
-      await this.lockRoom(client, code)
-      const member = await this.requireMember(client, code, hash)
-      await client.query(
-        `UPDATE film_app.participants SET last_seen_at = statement_timestamp()
-         WHERE id = $1 AND (last_seen_at IS NULL OR last_seen_at <= statement_timestamp() - interval '30 seconds')`,
-        [member.id],
-      )
-    })
+    const { rows: [{ found, authorized }] } = await this.pool.query<{ found: boolean; authorized: boolean }>(
+      `WITH active_room AS (
+         SELECT id FROM film_app.rooms WHERE code = $1 AND expires_at > statement_timestamp()
+       ), active_member AS (
+         SELECT member.id FROM film_app.participants AS member
+         JOIN active_room ON active_room.id = member.room_id WHERE member.token_hash = $2 AND member.left_at IS NULL
+       ), touched AS (
+         UPDATE film_app.participants AS member SET last_seen_at = statement_timestamp()
+         FROM active_member WHERE member.id = active_member.id AND member.left_at IS NULL
+           AND (member.last_seen_at IS NULL OR member.last_seen_at <= statement_timestamp() - interval '30 seconds')
+       )
+       SELECT EXISTS (SELECT 1 FROM active_room) AS found, EXISTS (SELECT 1 FROM active_member) AS authorized`, [code, hash],
+    )
+    if (!found) throw new RoomError('ROOM_NOT_FOUND')
+    if (!authorized) throw new RoomError('AUTH_REQUIRED')
   }
 
   async leave(code: string, hash: string): Promise<void> {
-    const { revision, selectedMovies } = await this.transaction(async client => {
+    const { revision, metadataQueued } = await this.transaction(async client => {
       const room = await this.lockRoom(client, code)
       const member = await this.requireMember(client, code, hash)
       const { rows: [round] } = await client.query<{ id: string }>(
         'SELECT id FROM film_app.rounds WHERE room_id = $1 AND superseded_at IS NULL', [room.id],
       )
-      const selectedMovies = await this.applyDepartures(client, room, round?.id, [member])
-      return { revision: await this.bumpRevision(client, code), selectedMovies }
+      const metadataQueued = await this.applyDepartures(client, room, round?.id, [member])
+      return { revision: await this.bumpRevision(client, code), metadataQueued }
     })
     this.connections.disconnectMember?.(code, hash)
     this.publishChange(code, revision)
-    if (selectedMovies) this.metadata.wake()
+    if (metadataQueued) this.metadata.wake()
   }
 
   closeRound(code: string, hash: string, roundId: string): Promise<RoomSnapshot> {
@@ -161,24 +171,68 @@ export class Rooms {
     this.connections.disconnectRoom?.(code)
   }
 
-  async maintain(): Promise<void> {
-    const { expired, updated } = await this.transaction(async client => {
-      const { rows: expired } = await client.query<Pick<MaintenanceRoom, 'id' | 'code'>>(
-        `SELECT id, code FROM film_app.rooms WHERE expires_at <= now()
-         ORDER BY expires_at, id LIMIT $1 FOR UPDATE SKIP LOCKED`, [MAINTENANCE_BATCH_SIZE],
-      )
-      for (const room of expired) await client.query('SELECT film_app.purge_room($1)', [room.id])
+  async maintain(): Promise<boolean> {
+    let overdue: boolean
+    try {
+      await this.maintainPresence()
+    } finally {
+      overdue = await this.sweepExpired()
+    }
+    return overdue
+  }
 
-      await client.query(
-        `DELETE FROM film_app.solo_movie_rounds WHERE request_id IN (
-           SELECT request_id FROM film_app.solo_movie_rounds WHERE expires_at <= now()
-           ORDER BY expires_at, request_id LIMIT $1 FOR UPDATE SKIP LOCKED
-         )`, [MAINTENANCE_BATCH_SIZE],
-      )
+  private async sweepExpired(): Promise<boolean> {
+    const deadline = performance.now() + RETENTION_BUDGET_MS
+    for (let batch = 0; batch < RETENTION_MAX_BATCHES && performance.now() < deadline; batch++) {
+      const { expired, soloCount, archivedCount } = await this.transaction(async client => {
+        await client.query("SET LOCAL statement_timeout = '1s'; SET LOCAL lock_timeout = '500ms'")
+        const { rows: expired } = await client.query<Pick<MaintenanceRoom, 'id' | 'code'>>(
+          `SELECT code, film_app.purge_room(id) FROM (
+             SELECT id, code FROM film_app.rooms WHERE expires_at <= statement_timestamp()
+             ORDER BY expires_at, id LIMIT $1 FOR UPDATE SKIP LOCKED
+           ) AS expired_rooms`, [MAINTENANCE_BATCH_SIZE],
+        )
 
+        const { rowCount: soloCount } = await client.query(
+          `DELETE FROM film_app.solo_movie_rounds WHERE request_id IN (
+             SELECT request_id FROM film_app.solo_movie_rounds WHERE expires_at <= statement_timestamp()
+             ORDER BY expires_at, request_id LIMIT $1 FOR UPDATE SKIP LOCKED
+           )`, [MAINTENANCE_BATCH_SIZE],
+        )
+        const { rowCount: archivedCount } = await client.query(
+          `SELECT film_app.purge_superseded_round(id) FROM (
+             SELECT archived.id FROM film_app.rounds AS archived
+             JOIN film_app.rooms AS room ON room.id = archived.room_id
+             WHERE archived.superseded_at <= statement_timestamp() - interval '24 hours'
+             ORDER BY archived.superseded_at, archived.id LIMIT $1 FOR UPDATE OF room SKIP LOCKED
+           ) AS expired_rounds`, [MAINTENANCE_BATCH_SIZE],
+        )
+        return { expired, soloCount, archivedCount }
+      })
+      for (const room of expired) this.connections.disconnectRoom?.(room.code)
+      if (expired.length < MAINTENANCE_BATCH_SIZE && soloCount !== MAINTENANCE_BATCH_SIZE &&
+          archivedCount !== MAINTENANCE_BATCH_SIZE) break
+    }
+
+    const { rows: [{ overdue }] } = await this.pool.query<{ overdue: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM film_app.rooms WHERE expires_at < statement_timestamp() - interval '5 minutes')
+         OR EXISTS (SELECT 1 FROM film_app.solo_movie_rounds WHERE expires_at < statement_timestamp() - interval '5 minutes')
+         OR EXISTS (SELECT 1 FROM film_app.rounds WHERE superseded_at < statement_timestamp() - interval '24 hours 5 minutes')
+         AS overdue`,
+    )
+    return overdue
+  }
+
+  private async maintainPresence(): Promise<void> {
+    const updated = await this.transaction(async client => {
       const { rows: rooms } = await client.query<MaintenanceRoom>(
-        `SELECT room.id, room.code, room.stage, room.revision, round.id AS "roundId"
+        `WITH stale_rooms AS MATERIALIZED (
+           SELECT DISTINCT member.room_id FROM film_app.participants AS member
+           WHERE member.left_at IS NULL AND member.last_seen_at <= now() - interval '5 minutes'
+         )
+         SELECT room.id, room.code, room.stage, round.id AS "roundId"
          FROM film_app.rooms AS room
+         JOIN stale_rooms ON stale_rooms.room_id = room.id
          JOIN film_app.rounds AS round ON round.room_id = room.id AND round.superseded_at IS NULL
          CROSS JOIN LATERAL (
            SELECT count(*) AS total FROM film_app.round_movies WHERE round_id = round.id
@@ -203,22 +257,21 @@ export class Rooms {
       for (const room of rooms) {
         const departed = await this.departedMembers(client, room.roundId)
         if (!departed.length || (room.stage === 'movies' && await this.isRoundFinished(client, room.roundId))) continue
-        const selectedMovies = await this.applyDepartures(client, room, room.roundId, departed)
+        const metadataQueued = await this.applyDepartures(client, room, room.roundId, departed)
         const revision = await this.bumpRevision(client, room.code)
-        updated.push({ code: room.code, departed, revision, selectedMovies })
+        updated.push({ code: room.code, departed, revision, metadataQueued })
       }
-      return { expired, updated }
+      return updated
     })
 
-    for (const room of expired) this.connections.disconnectRoom?.(room.code)
-    for (const { code, departed, revision, selectedMovies } of updated) {
+    for (const { code, departed, revision } of updated) {
       for (const member of departed) this.connections.disconnectMember?.(code, member.hash)
       this.publishChange(code, revision)
-      if (selectedMovies) this.metadata.wake()
     }
+    if (updated.some(room => room.metadataQueued)) this.metadata.wake()
   }
 
-  join(code: string, hash: string, nickname: string): Promise<RoomSnapshot> {
+  join(code: string, hash: string, nickname: string, admit?: () => void): Promise<RoomSnapshot> {
     return this.mutate(code, hash, async (client) => {
       await this.lockToken(client, hash)
       const room = await this.lockRoom(client, code)
@@ -235,6 +288,7 @@ export class Rooms {
       )
       if (count.total >= ROOM_CAPACITY) throw new RoomError('ROOM_FULL')
 
+      admit?.()
       await client.query(
         `INSERT INTO film_app.participants (room_id, role, nickname, token_hash)
          VALUES ($1, 'guest', $2, $3)`,
@@ -265,6 +319,7 @@ export class Rooms {
       if (room.stage !== 'lobby') return false
 
       if (!selection) {
+        if (room.requiresStartRevision) throw new RoomError('ROOM_CHANGED')
         const { rowCount } = await client.query(
           'SELECT 1 FROM film_app.rounds WHERE room_id = $1 AND superseded_at IS NOT NULL LIMIT 1',
           [room.id],
@@ -286,8 +341,12 @@ export class Rooms {
         [room.id],
       )
       await client.query(
-        `INSERT INTO film_app.round_participants (round_id, participant_id)
-         SELECT $1, id FROM unnest($2::uuid[]) AS participant(id)`,
+        `WITH entries AS (
+           INSERT INTO film_app.round_participants (round_id, participant_id)
+           SELECT $1, id FROM unnest($2::uuid[]) AS participant(id) RETURNING participant_id
+         )
+         UPDATE film_app.participants SET last_seen_at = GREATEST(last_seen_at, statement_timestamp())
+         FROM entries WHERE participants.id = entries.participant_id`,
         [round.id, [host.id, ...guests.map(({ id }) => id)]],
       )
       await client.query(`UPDATE film_app.rooms SET stage = 'genres' WHERE id = $1`, [room.id])
@@ -303,7 +362,7 @@ export class Rooms {
       await this.requireCurrentRound(client, room, roundId)
 
       await client.query('UPDATE film_app.rounds SET superseded_at = now() WHERE id = $1', [roundId])
-      await client.query(`UPDATE film_app.rooms SET stage = 'lobby' WHERE id = $1`, [room.id])
+      await client.query(`UPDATE film_app.rooms SET stage = 'lobby', requires_start_revision = true WHERE id = $1`, [room.id])
       return true
     })
   }
@@ -332,8 +391,7 @@ export class Rooms {
         [roundId, entry.id, preference.genres, preference.familiarity],
       )
       entry.preference = preference
-      await this.completeRoundIfReady(client, room.id, roundId, participants)
-      return true
+      return await this.completeRoundIfReady(client, room.id, roundId, participants) ? 'metadata-queued' : true
     })
   }
 
@@ -407,7 +465,9 @@ export class Rooms {
         [roundId, entry.id],
       )
       entry.removed = true
-      if (room.stage === 'genres') await this.completeRoundIfReady(client, room.id, roundId, participants)
+      if (room.stage === 'genres' && await this.completeRoundIfReady(client, room.id, roundId, participants)) {
+        return 'metadata-queued'
+      }
       return true
     })
   }
@@ -434,6 +494,7 @@ export class Rooms {
   }
 
   private async departedMembers(client: PoolClient, roundId: string): Promise<DepartingMember[]> {
+    // Lock each stale participant so a concurrent heartbeat is rechecked before departure.
     const { rows } = await client.query<DepartingMember>(
       `SELECT member.id, member.role, member.token_hash AS hash
        FROM film_app.round_participants AS entry
@@ -445,14 +506,15 @@ export class Rooms {
        ) AS ballot
        WHERE entry.round_id = $1 AND entry.removed_at IS NULL AND member.left_at IS NULL
          AND member.last_seen_at <= statement_timestamp() - interval '5 minutes'
-         AND (member.role = 'host' OR candidates.total = 0 OR ballot.total < candidates.total)`, [roundId],
+         AND (member.role = 'host' OR candidates.total = 0 OR ballot.total < candidates.total)
+       ORDER BY member.id FOR UPDATE OF member`, [roundId],
     )
     return rows
   }
 
   private async applyDepartures(
     client: PoolClient,
-    room: LockedRoom,
+    room: Pick<LockedRoom, 'id' | 'stage'>,
     roundId: string | undefined,
     departing: readonly Pick<Membership, 'id' | 'role'>[],
   ): Promise<boolean> {
@@ -460,17 +522,28 @@ export class Rooms {
     await client.query('UPDATE film_app.participants SET left_at = now() WHERE id = ANY($1::uuid[])', [ids])
     if (room.stage === 'closed' || (room.stage === 'movies' && roundId && await this.isRoundFinished(client, roundId))) return false
 
+    const departingHost = departing.find(member => member.role === 'host')
     if (roundId) {
       const { rowCount } = await client.query(
-        `UPDATE film_app.round_participants SET removed_at = now()
-         WHERE round_id = $1 AND participant_id = ANY($2::uuid[]) AND removed_at IS NULL`, [roundId, ids],
+        `UPDATE film_app.round_participants AS entry SET removed_at = now()
+         WHERE entry.round_id = $1 AND entry.participant_id = ANY($2::uuid[]) AND entry.removed_at IS NULL
+           AND (NOT $3::boolean OR entry.participant_id IS NOT DISTINCT FROM $4 OR NOT (
+             SELECT count(candidate.movie_id) > 0 AND count(vote.movie_id) = count(candidate.movie_id)
+             FROM film_app.round_movies AS candidate
+             LEFT JOIN film_app.round_votes AS vote
+               ON vote.round_id = candidate.round_id AND vote.movie_id = candidate.movie_id
+                 AND vote.participant_id = entry.participant_id
+             WHERE candidate.round_id = entry.round_id
+           ))`, [roundId, ids, room.stage === 'movies', departingHost?.id ?? null],
       )
-      if (!rowCount) return false
-      const participants = await this.readRoundParticipants(client, roundId)
-      if (participants.filter(entry => !entry.removed).length >= 2 && !departing.some(member => member.role === 'host')) {
-        return room.stage === 'genres' && await this.completeRoundIfReady(client, room.id, roundId, participants)
+      if (!departingHost) {
+        if (!rowCount) return false
+        const participants = await this.readRoundParticipants(client, roundId)
+        if (participants.filter(entry => !entry.removed).length >= 2) {
+          return room.stage === 'genres' && await this.completeRoundIfReady(client, room.id, roundId, participants)
+        }
       }
-    } else if (!departing.some(member => member.role === 'host')) {
+    } else if (!departingHost) {
       return false
     }
 
@@ -491,6 +564,7 @@ export class Rooms {
     return rows
   }
 
+  /** Returns whether the transaction queued new metadata work. */
   private async completeRoundIfReady(
     client: PoolClient,
     roomId: string,
@@ -507,10 +581,10 @@ export class Rooms {
        FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS selected(movie, position)`,
       [roundId, JSON.stringify(movies)],
     )
-    await this.metadata.enqueue(client, movies.map(movie => movie.id))
+    const metadataQueued = await this.metadata.enqueue(client, movies.map(movie => movie.id))
     await client.query('UPDATE film_app.rounds SET expanded = $2 WHERE id = $1', [roundId, expanded])
     await client.query(`UPDATE film_app.rooms SET stage = 'movies' WHERE id = $1`, [roomId])
-    return true
+    return metadataQueued
   }
 
   private async selectFromCatalog(
@@ -518,12 +592,19 @@ export class Rooms {
     preferences: Preference[],
     excludeMovieIds: readonly string[] = [],
   ): Promise<MovieSelection> {
-    const { rows } = await db.query<Movie>(`SELECT id, title, year, duration, genres, familiarity,
-      coalesce(synopsis, '') AS synopsis FROM film_app.movie_catalog
+    const { rows } = await db.query<Movie>(`SELECT id, title, year, duration, genres, familiarity, '' AS synopsis
+      FROM film_app.movie_catalog
       WHERE year >= $1 AND NOT (imdb_id = ANY($2::text[])) ORDER BY id`, [firstCatalogYear, Object.keys(catalogExclusions)])
     const offset = randomInt(2 ** 30)
     const fromDatabase = selectMovies(preferences, offset, rows, excludeMovieIds)
-    if (fromDatabase.movies.length === roundSize) return fromDatabase
+    if (fromDatabase.movies.length === roundSize) {
+      const { rows: synopses } = await db.query<{ id: string; synopsis: string }>(
+        `SELECT id, coalesce(synopsis, '') AS synopsis FROM film_app.movie_catalog WHERE id = ANY($1::text[])`,
+        [fromDatabase.movies.map(movie => movie.id)],
+      )
+      const byId = new Map(synopses.map(({ id, synopsis }) => [id, synopsis]))
+      return { ...fromDatabase, movies: fromDatabase.movies.map(movie => ({ ...movie, synopsis: byId.get(movie.id) ?? '' })) }
+    }
     const selection = selectMovies(preferences, offset, undefined, excludeMovieIds)
     if (selection.movies.length !== roundSize) throw new RoomError('SERVICE_UNAVAILABLE')
     return selection
@@ -632,7 +713,8 @@ export class Rooms {
 
   private async lockRoom(client: PoolClient, code: string): Promise<LockedRoom> {
     const { rows: [room] } = await client.query<LockedRoom>(
-      'SELECT id, stage, revision FROM film_app.rooms WHERE code = $1 AND expires_at > clock_timestamp() FOR UPDATE',
+      `SELECT id, stage, revision, requires_start_revision AS "requiresStartRevision"
+       FROM film_app.rooms WHERE code = $1 AND expires_at > clock_timestamp() FOR UPDATE`,
       [code],
     )
     if (!room) throw new RoomError('ROOM_NOT_FOUND')
@@ -672,7 +754,7 @@ export class Rooms {
   private async mutate(
     code: string,
     hash: string,
-    change: (client: PoolClient) => Promise<boolean>,
+    change: (client: PoolClient) => Promise<RoomMutation>,
   ): Promise<RoomSnapshot> {
     const { changed, snapshot } = await this.transaction(async (client) => {
       const changed = await change(client)
@@ -681,9 +763,7 @@ export class Rooms {
     })
     if (changed) {
       this.publishChange(code, snapshot.revision)
-      if (snapshot.stage === 'movies' && snapshot.round?.voting?.nextMovieId === snapshot.round?.movies[0]?.id) {
-        this.metadata.wake()
-      }
+      if (changed === 'metadata-queued') this.metadata.wake()
     }
     return snapshot
   }

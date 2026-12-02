@@ -68,7 +68,7 @@ function createScramVerifier(password) {
     return `SCRAM-SHA-256$${iterations}:${salt.toString('base64')}$${storedKey}:${serverKey}`;
 }
 
-async function ensureRuntimeRole(client, runtime, regenerate) {
+async function readRuntimeRole(client) {
     const { rows: [role] } = await client.query(`
         SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
             OR EXISTS (SELECT FROM pg_catalog.pg_auth_members WHERE member = pg_roles.oid) AS privileged,
@@ -79,6 +79,10 @@ async function ensureRuntimeRole(client, runtime, regenerate) {
     if (role?.privileged || (role && !role.rolcanlogin)) {
         throw new MigrationError('A meglévő film_app_runtime szerepkör jogosultságai nem felelnek meg az alkalmazásnak.');
     }
+    return role;
+}
+
+async function ensureRuntimeRole(client, role, runtime, regenerate) {
     if (!role || regenerate) {
         // Send only a verifier to PostgreSQL so statement logs cannot contain the password.
         const verifier = client.escapeLiteral(createScramVerifier(runtime.password));
@@ -143,13 +147,13 @@ async function storeRuntimeUrl(env, url) {
     }
 }
 
-async function verifyRuntimeConnection(runtime, ssl, fresh) {
+async function verifyRuntimeConnection(runtime, ssl, fresh, checkSchema = true) {
     for (const wait of fresh ? [0, 500, 1_000, 2_000] : [0]) {
         if (wait) await delay(wait);
         const client = new pg.Client({ connectionString: runtime.url.href, ssl, connectionTimeoutMillis: 5_000 });
         try {
             await client.connect();
-            await client.query('SELECT 1 FROM film_app.rooms LIMIT 0');
+            if (checkSchema) await client.query('SELECT 1 FROM film_app.rooms LIMIT 0');
             return;
         } catch {
             // The pooler may need a few seconds to recognise the new login.
@@ -193,18 +197,20 @@ async function migrate() {
         }
         const runtime = parseDatabaseUrl(runtimeUrl, 'DATABASE_URL');
         verifyRuntimeUrl(runtime, admin, runtimeUser);
+        const role = await readRuntimeRole(client);
+        if (configuredUrl && role) await verifyRuntimeConnection(runtime, ssl, false, false);
 
         await client.query('BEGIN');
         try {
             await client.query('SET LOCAL search_path = pg_catalog');
-            await ensureRuntimeRole(client, runtime, !configuredUrl);
+            await ensureRuntimeRole(client, role, runtime, !configuredUrl);
             await applyMigrations(client);
             await client.query('COMMIT');
         } catch (error) {
             await client.query('ROLLBACK').catch(() => {});
             throw error;
         }
-        await verifyRuntimeConnection(runtime, ssl, !configuredUrl);
+        await verifyRuntimeConnection(runtime, ssl, !configuredUrl || !role);
         if (!configuredUrl) await storeRuntimeUrl(env, runtime.url);
     } finally {
         await client.query(`SELECT pg_catalog.pg_advisory_unlock(${lockKey})`).catch(() => {});

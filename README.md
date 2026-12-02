@@ -62,4 +62,4 @@ Az automatikus szobatesztek az `npm.cmd run test:rooms`, a biztonsági tesztek a
 
 ## Éles kiszolgálás
 
-A frissített backend indítása előtt alkalmazd a 012-es migrációt. Az éles HTTPS és WebSocket, a munkamenetkulcs és a hibariasztás beállításait az [élesítési útmutató](deploy/README.md) tartalmazza.
+A frissített backend indítása előtt futtasd a Supabase-migrációkat. A Render Free és a saját szerveren használható Caddy beállításait, a munkamenetkulcsot és a hibariasztást az [élesítési útmutató](deploy/README.md) tartalmazza.

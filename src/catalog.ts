@@ -1,38 +1,8 @@
 import { bundledMovieImdbId, isCatalogMovieEligible } from '../shared/movie-catalog-policy.js'
-import type { MovieMetadataById } from '../shared/movie-metadata.js'
+import { roundSize, type Genre, type Movie, type MovieSelection, type Preference } from './movie-types.js'
 
-export const genres = {
-  horror: 'Horror',
-  comedy: 'Vígjáték',
-  thriller: 'Thriller',
-  scifi: 'Sci-fi',
-  action: 'Akció',
-  adventure: 'Kaland',
-  crime: 'Krimi',
-  drama: 'Dráma',
-  romance: 'Romantikus',
-  fantasy: 'Fantasy',
-  animation: 'Animáció',
-  documentary: 'Dokumentumfilm',
-}
-
-export type Genre = keyof typeof genres
-export type Familiarity = 'known' | 'hidden' | 'any'
-
-export interface Preference {
-  genres: Genre[]
-  familiarity: Familiarity
-}
-
-export interface Movie {
-  id: string
-  title: string
-  year: number
-  duration: number | null
-  genres: Genre[]
-  familiarity: Exclude<Familiarity, 'any'>
-  synopsis: string
-}
+export { genres, roundSize } from './movie-types.js'
+export type { Familiarity, Genre, Movie, MovieSelection, Preference } from './movie-types.js'
 
 type CatalogEntry = [
   id: string,
@@ -120,14 +90,6 @@ export const catalog = bundledCatalog.filter(({ id, year }) => {
   const imdbId = bundledMovieImdbId(id)
   return imdbId !== undefined && isCatalogMovieEligible(year, imdbId)
 })
-
-export const roundSize = 10
-
-export interface MovieSelection {
-  metadata?: MovieMetadataById
-  movies: Movie[]
-  expanded: boolean
-}
 
 export function selectMovies(preferences: Preference[], offset = 0, source = catalog, excludeMovieIds: readonly string[] = []): MovieSelection {
   const demand = new Map<Genre, number>()

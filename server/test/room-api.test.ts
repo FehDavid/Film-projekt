@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { RoomSnapshot } from '../../shared/rooms.js'
+import { requestSoloRound } from '../../src/movie-api.js'
+import type { Movie, Preference } from '../../src/movie-types.js'
 import { closeRoom, createRoom, deleteRoom, getRoom, joinRoom, leaveRoom, pingRoomPresence, readRoomToken, RoomError } from '../../src/room-api.js'
 
 const host = { id: 'a4a7c3d5-5690-4d46-bc81-43545201c316', nickname: 'Host', role: 'host' } as const
@@ -37,6 +39,68 @@ test('returns a valid lobby and retains a known API error', async (context) => {
   assert.deepEqual(await getRoom(lobby.code, null), lobby)
   fetch.mock.mockImplementationOnce(async () => Response.json({ code: 'ROOM_NOT_FOUND' }, { status: 404 }))
   await assert.rejects(getRoom(lobby.code, null), (error) => error instanceof RoomError && error.code === 'ROOM_NOT_FOUND')
+})
+
+test('loads an invite and a solo round without the static AbortSignal methods', async (context) => {
+  for (const key of ['any', 'timeout'] as const) {
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, key)!
+    Reflect.deleteProperty(AbortSignal, key)
+    context.after(() => { Object.defineProperty(AbortSignal, key, descriptor) })
+  }
+
+  const movies: Movie[] = Array.from({ length: 10 }, (_, index) => ({
+    id: `movie-${index}`, title: `Film ${index}`, year: 2000, duration: 90,
+    genres: ['comedy'], familiarity: 'known', synopsis: '',
+  }))
+  const preference: Preference = { genres: ['comedy'], familiarity: 'any' }
+  const signal = new AbortController().signal
+  context.mock.method(globalThis, 'fetch', async (path: string) =>
+    Response.json(path === '/api/movies/solo-rounds' ? { movies, expanded: false } : lobby))
+
+  assert.deepEqual(await getRoom(lobby.code, null, signal), lobby)
+  assert.deepEqual((await requestSoloRound(preference, signal))?.movies, movies)
+})
+
+test('forwards an already aborted room request and cancels an active one', async (context) => {
+  const abortError = new DOMException('Canceled by caller', 'AbortError')
+  const controller = new AbortController()
+  context.mock.method(globalThis, 'fetch', async (_path: string, { signal }: RequestInit) => {
+    return new Promise((_resolve, reject) => {
+      if (signal?.aborted) reject(signal.reason)
+      else signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  })
+
+  const pending = getRoom(lobby.code, null, controller.signal)
+  controller.abort(abortError)
+  await assert.rejects(pending, error => error === abortError)
+  await assert.rejects(getRoom(lobby.code, null, controller.signal), error => error === abortError)
+})
+
+test('bounds the response body deadline and releases it for completed requests', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  const controller = new AbortController()
+  const signals: AbortSignal[] = []
+  const fetch = context.mock.method(globalThis, 'fetch', async (_path: string, { signal }: RequestInit) => {
+    signals.push(signal!)
+    return Response.json(lobby)
+  })
+  assert.deepEqual(await getRoom(lobby.code, null, controller.signal), lobby)
+  controller.abort()
+
+  let readingBody!: () => void
+  const bodyStarted = new Promise<void>(resolve => { readingBody = resolve })
+  fetch.mock.mockImplementationOnce(async (_path: string, { signal }: RequestInit) => Object.assign(new Response(), {
+    json: () => new Promise((_resolve, reject) => {
+      readingBody()
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }),
+  }))
+  const pending = getRoom(lobby.code, null)
+  await bodyStarted
+  context.mock.timers.tick(8000)
+  assert.equal(signals[0].aborted, false)
+  await assert.rejects(pending, serviceUnavailable)
 })
 
 test('maps an unknown API error code to a recoverable error', async (context) => {

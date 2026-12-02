@@ -1,11 +1,18 @@
 import { ServerResponse, type IncomingMessage } from 'node:http'
 import { isIP } from 'node:net'
+import { RoomError } from './room-input.js'
 
 const minute = 60_000
 const maxWindows = 4096
 const createLimit = 30
+const globalIntakeLimit = 60
+const soloSourceLimit = 12
+const soloConcurrency = 4
 const joinSourceLimit = 90
+const joinSourceRoomLimit = 24
 const joinRoomLimit = 30
+const readSourceLimit = 600
+const roomMutationSourceLimit = 300
 const socketHandshakeLimit = 90
 const socketsPerSource = 32
 const totalSocketLimit = 512
@@ -13,6 +20,23 @@ const errorBody = JSON.stringify({ code: 'RATE_LIMITED' })
 
 type Middleware = (request: IncomingMessage, response: ServerResponse, next: () => void) => void
 type EngineConnection = { request: IncomingMessage; once(event: 'close', callback: () => void): unknown }
+type ProxyMode = 'direct' | 'loopback' | 'render'
+
+export const ROOM_RATE_LIMITS = Symbol('ROOM_RATE_LIMITS')
+export type RoomRateLimits = ReturnType<typeof createRoomRateLimits>
+
+function retryAfterSeconds(wait: number): number {
+  return Math.max(1, Math.ceil(wait / 1000))
+}
+
+export class RoomRateLimitError extends RoomError {
+  readonly retryAfter: number
+
+  constructor(wait: number) {
+    super('RATE_LIMITED')
+    this.retryAfter = retryAfterSeconds(wait)
+  }
+}
 
 class RequestWindows {
   private readonly windows = new Map<string, { count: number; reset: number }>()
@@ -49,17 +73,16 @@ function normalizeAddress(input: string): string {
   return [high >> 8, high & 255, low >> 8, low & 255].join('.')
 }
 
-function sourceAddress(request: IncomingMessage, trustLoopbackProxy: boolean): string {
+function sourceAddress(request: IncomingMessage, proxy: ProxyMode): string {
   const peer = normalizeAddress(request.socket.remoteAddress ?? 'unknown')
-  const value = request.headers['x-forwarded-for']
+  if (proxy === 'direct' || (proxy === 'loopback' && peer !== '127.0.0.1' && peer !== '::1')) return peer
+  const value = request.headers[proxy === 'render' ? 'cf-connecting-ip' : 'x-forwarded-for']
   const forwarded = typeof value === 'string' ? value.trim() : undefined
-  return trustLoopbackProxy && (peer === '127.0.0.1' || peer === '::1') && forwarded && isIP(forwarded)
-    ? normalizeAddress(forwarded)
-    : peer
+  return forwarded && isIP(forwarded) ? normalizeAddress(forwarded) : peer
 }
 
 function rejectRequest(request: IncomingMessage, response: ServerResponse, wait: number): void {
-  const retryAfter = String(Math.max(1, Math.ceil(wait / 1000)))
+  const retryAfter = String(retryAfterSeconds(wait))
   if (response instanceof ServerResponse) {
     response.writeHead(429, { 'content-type': 'application/json', 'retry-after': retryAfter, 'cache-control': 'no-store' })
     response.end(errorBody)
@@ -83,43 +106,83 @@ function roomIdentifier(segment: string): string | undefined {
   }
 }
 
-export function createRoomRateLimits({ trustLoopbackProxy = false, now = () => performance.now() }: {
-  trustLoopbackProxy?: boolean
+function httpBudget(method: string | undefined, path: string): { key: string; limit: number; invite?: string } | undefined {
+  if (method === 'GET' || method === 'HEAD') {
+    if (/^\/api\/rooms\/[^/]+\/?$/i.test(path)) return { key: 'snapshot', limit: readSourceLimit }
+    if (/^\/api\/movies\/metadata\/?$/i.test(path)) return { key: 'metadata', limit: readSourceLimit }
+    return
+  }
+
+  if (method === 'POST') {
+    if (/^\/api\/rooms\/?$/i.test(path)) return { key: 'create', limit: createLimit }
+    if (/^\/api\/movies\/solo-rounds\/?$/i.test(path)) return { key: 'solo', limit: soloSourceLimit }
+    const join = /^\/api\/rooms\/([^/]+)\/join\/?$/i.exec(path)
+    if (join) return { key: 'join', limit: joinSourceLimit, invite: roomIdentifier(join[1]) }
+  }
+
+  if ((method === 'DELETE' || method === 'PATCH' || method === 'POST' || method === 'PUT')
+      && /^\/api\/rooms\/[^/]+(?:\/.*)?$/i.test(path)) {
+    return { key: 'room-mutation', limit: roomMutationSourceLimit }
+  }
+}
+
+export function createRoomRateLimits({ proxy = 'direct', now = () => performance.now() }: {
+  proxy?: ProxyMode
   now?: () => number
 } = {}) {
   const requestWindows = new RequestWindows()
+  const joinSourceRoomWindows = new RequestWindows()
   const roomWindows = new RequestWindows()
+  const globalIntakeWindows = new RequestWindows()
   const socketWindows = new RequestWindows()
   const sourceConnections = new Map<string, number>()
   const pendingConnections = new WeakMap<IncomingMessage, (connection: EngineConnection) => void>()
   let totalConnections = 0
+  let activeSoloRounds = 0
 
   const http: Middleware = (request, response, next) => {
-    if (request.method !== 'POST') return next()
     const path = URL.parse(request.url ?? '/', 'http://localhost')?.pathname
-    if (!path) return next()
-    const create = /^\/api\/rooms\/?$/i.test(path)
-    const join = /^\/api\/rooms\/([^/]+)\/join\/?$/i.exec(path)
-    if (!create && !join) return next()
+    const budget = path && httpBudget(request.method, path)
+    if (!budget) return next()
 
-    const source = sourceAddress(request, trustLoopbackProxy)
+    const source = sourceAddress(request, proxy)
     const time = now()
-    const sourceWait = create
-      ? requestWindows.take(`create:${source}`, createLimit, time)
-      : requestWindows.take(`join:${source}`, joinSourceLimit, time)
+    const sourceWait = requestWindows.take(`${budget.key}:${source}`, budget.limit, time)
     if (sourceWait) return rejectRequest(request, response, sourceWait)
 
-    const room = join && roomIdentifier(join[1])
-    const roomWait = room && roomWindows.take(room, joinRoomLimit, time)
+    const roomWait = budget.invite && joinSourceRoomWindows.take(`${source}:${budget.invite}`, joinSourceRoomLimit, time)
     if (roomWait) return rejectRequest(request, response, roomWait)
     next()
+  }
+
+  const admitRoomCreation = () => {
+    const wait = globalIntakeWindows.take('create', globalIntakeLimit, now())
+    if (wait) throw new RoomRateLimitError(wait)
+  }
+
+  const admitRoomJoin = (room: string) => {
+    const wait = roomWindows.take(room, joinRoomLimit, now())
+    if (wait) throw new RoomRateLimitError(wait)
+  }
+
+  const runSolo = async <T>(operation: () => Promise<T>): Promise<T> => {
+    if (activeSoloRounds >= soloConcurrency) throw new RoomRateLimitError(1000)
+    const wait = globalIntakeWindows.take('solo', globalIntakeLimit, now())
+    if (wait) throw new RoomRateLimitError(wait)
+
+    activeSoloRounds++
+    try {
+      return await operation()
+    } finally {
+      activeSoloRounds--
+    }
   }
 
   const socket: Middleware = (request, response, next) => {
     const url = URL.parse(request.url ?? '/', 'http://localhost')
     if (request.method !== 'GET' || !url || url.searchParams.getAll('sid').at(-1)) return next()
 
-    const source = sourceAddress(request, trustLoopbackProxy)
+    const source = sourceAddress(request, proxy)
     const wait = socketWindows.take(source, socketHandshakeLimit, now())
     if (wait) return rejectRequest(request, response, wait)
 
@@ -167,5 +230,5 @@ export function createRoomRateLimits({ trustLoopbackProxy = false, now = () => p
     pendingConnections.get(connection.request)?.(connection)
   }
 
-  return { http, socket, trackSocket }
+  return { http, socket, trackSocket, admitRoomCreation, admitRoomJoin, runSolo }
 }

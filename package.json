@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev": "vite",
     "dev:lan": "vite --mode lan",
@@ -17,7 +20,7 @@
     "movies:catalog:audit": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/report-movie-catalog-quality.ts",
     "test:catalog": "tsx --tsconfig server/tsconfig.json --test server/test/movie-catalog-import.test.ts server/test/movie-catalog-wikidata.test.ts",
     "test:rooms": "tsx --tsconfig server/tsconfig.json --test --test-concurrency=1 server/test/rooms.test.ts server/test/room-lifecycle.test.ts",
-    "test:security": "tsx --tsconfig server/tsconfig.json --test server/test/production-http.test.ts server/test/room-api.test.ts server/test/room-rate-limits.test.ts server/test/room-security.test.ts",
+    "test:security": "tsx --tsconfig server/tsconfig.json --test server/test/production-http.test.ts server/test/room-api.test.ts server/test/room-rate-limits.test.ts server/test/room-security.test.ts server/test/room-socket-auth.test.ts server/test/frontend-session.test.ts server/test/room-updates.test.ts",
     "test:metadata": "tsx --tsconfig server/tsconfig.json --test --test-concurrency=1 server/test/reeldb-response.test.ts server/test/movie-metadata.test.ts server/test/movie-synopsis.test.ts server/test/gemini-synopsis-quota.test.ts server/test/movie-catalog-quality.test.ts",
     "test:results": "tsx --tsconfig server/tsconfig.json --test server/test/results.test.ts"
   },
@@ -37,6 +40,11 @@
     "rxjs": "^7.8.2",
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4"
+  },
+  "overrides": {
+    "engine.io-client": {
+      "ws": "8.23.0"
+    }
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

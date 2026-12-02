@@ -128,7 +128,7 @@
 .lobby-heading, .participant-actions { display: flex; align-items: center; gap: 0.5rem; }
 .lobby-heading { justify-content: space-between; margin-top: 1.5rem; }
 .lobby-heading h2 { margin: 0; }
-.participant-actions, .participant-list li > .button { margin-inline-start: auto; }
+.participant-actions { margin-inline-start: auto; }
 .participant-list li .button { min-height: 44px; padding-inline: 0.5rem; font-size: 0.85rem; text-align: center; }
 .participant-tag { margin-inline-start: auto; color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
 
@@ -278,7 +278,7 @@
 
 .movie-meta { margin: 0.35rem 0 0; color: var(--section-muted, var(--muted)); font-size: 0.875rem; }
 .movie-rating { margin: 0.55rem 0 0; color: var(--section-muted, var(--muted)); font-size: 0.875rem; }
-.movie-rating strong { color: var(--ink); }
+.movie-card .movie-rating strong { color: var(--ink); }
 .movie-card .result-synopsis { margin-top: 0.3rem; }
 .movie-card .result-synopsis summary { text-decoration: underline; text-underline-offset: 0.2em; }
 
@@ -350,7 +350,6 @@
 .result-card-header { display: flex; align-items: flex-start; gap: 0.8rem; }
 .result-poster { flex: none; width: clamp(3.25rem, 12vw, 5rem); aspect-ratio: 2 / 3; object-fit: contain; }
 .result-film { min-width: 0; }
-.result-film .movie-rating strong { color: inherit; }
 .result-rank { margin: 0 0 0.55rem; color: var(--section-muted, var(--muted)); font-weight: 700; }
 .result-positive { margin: 0.8rem 0 0; }
 .result-counts {

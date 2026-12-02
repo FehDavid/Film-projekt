@@ -1,7 +1,8 @@
 import type { RoomErrorCode, RoomSnapshot, StartRoomRequest } from '../shared/rooms'
-import type { Preference } from './catalog'
+import type { Preference } from './movie-types'
 import type { Vote } from './results'
-import { isRecord } from './movie-api'
+import { isRecord } from './movie-data'
+import { requestDeadline } from './request-deadline'
 import { isRoomSnapshot, readRoomErrorCode } from './room-snapshot'
 
 type StorageArea = 'localStorage' | 'sessionStorage'
@@ -76,11 +77,11 @@ async function requestRoomData(
   if (idempotency) headers.set('Idempotency-Key', idempotency)
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
-  const timeout = AbortSignal.timeout(roomRequestTimeout)
+  const deadline = requestDeadline(roomRequestTimeout, signal)
 
   try {
     const response = await fetch(path, {
-      method, headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, cache: 'no-store',
+      method, headers, signal: deadline.signal, cache: 'no-store',
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     if (response.status === 204) return undefined
@@ -90,6 +91,8 @@ async function requestRoomData(
   } catch (error) {
     if (error instanceof RoomError || signal?.aborted) throw error
     throw new RoomError('SERVICE_UNAVAILABLE')
+  } finally {
+    deadline.clear()
   }
 }
 
