@@ -1,9 +1,9 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
-import { catalogExclusions } from '../../shared/catalog-exclusions.js'
-import { bundledMovieImdbId, catalogTarget } from '../../shared/movie-catalog-policy.js'
+import { catalogOverrides } from '../../shared/catalog-editorial.js'
+import { bundledMovieImdbId, catalogTarget, isSelectableCatalogMovie } from '../../shared/movie-catalog-policy.js'
 import { makePool } from '../src/database.js'
-import { catalogCoverage, firstCatalogYear, selectCatalogMovies, type CatalogImportMovie } from '../src/movie-catalog-import.js'
+import { catalogCoverage, selectCatalogMovies, type CatalogImportMovie } from '../src/movie-catalog-import.js'
 import { applyMovieCatalog, catalogFingerprint, readMovieCatalog, validateMovieCatalog } from '../src/movie-catalog-refresh.js'
 import { catalogBindingsWithReleaseEvidence, fetchCatalogSnapshot, wikidataEndpoint, type CatalogSnapshot } from '../src/movie-catalog-wikidata.js'
 
@@ -11,31 +11,41 @@ type ReviewedSnapshot = CatalogSnapshot & { preview?: { before: string; selectio
 
 async function readSnapshot(path: string): Promise<ReviewedSnapshot> {
   const saved = JSON.parse(await readFile(path, 'utf8')) as Partial<ReviewedSnapshot> | null
-  if (saved?.source !== wikidataEndpoint || saved.version !== 3
+  if (saved?.source !== wikidataEndpoint || saved.version !== 4
     || !Array.isArray(saved.bindings) || !Array.isArray(saved.failedPages)
     || saved.failedPages.some((page) => typeof page !== 'string')
     || !Array.isArray(saved.animatedImdbIds)
     || saved.animatedImdbIds.some(id => typeof id !== 'string' || !/^tt\d{7,62}$/.test(id))
+    || !Array.isArray(saved.nonFeatureImdbIds)
+    || saved.nonFeatureImdbIds.some(id => typeof id !== 'string' || !/^tt\d{7,62}$/.test(id))
     || !saved.verifiedReleaseYears || Array.isArray(saved.verifiedReleaseYears)
     || typeof saved.verifiedReleaseYears !== 'object'
     || Object.entries(saved.verifiedReleaseYears).some(([id, year]) => !/^tt\d{7,62}$/.test(id) || !Number.isSafeInteger(year) || year < 1)
+    || !saved.verifiedDurations || Array.isArray(saved.verifiedDurations)
+    || typeof saved.verifiedDurations !== 'object'
+    || Object.entries(saved.verifiedDurations).some(([id, minutes]) => !/^tt\d{7,62}$/.test(id) || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1440)
     || typeof saved.retrievedAt !== 'string' || !Number.isFinite(Date.parse(saved.retrievedAt))) {
-    throw new Error('The input must be a version 3 Wikidata snapshot with verified release years and animation tags.')
+    throw new Error('The input must be a version 4 Wikidata snapshot with release-year, runtime, and title-type evidence.')
   }
-  return { ...saved, source: wikidataEndpoint, version: 3, bindings: saved.bindings, failedPages: saved.failedPages,
-    retrievedAt: saved.retrievedAt, verifiedReleaseYears: saved.verifiedReleaseYears, animatedImdbIds: saved.animatedImdbIds }
+  return {
+    ...saved, source: wikidataEndpoint, version: 4, bindings: saved.bindings, failedPages: saved.failedPages,
+    retrievedAt: saved.retrievedAt, verifiedReleaseYears: saved.verifiedReleaseYears, verifiedDurations: saved.verifiedDurations,
+    animatedImdbIds: saved.animatedImdbIds, nonFeatureImdbIds: saved.nonFeatureImdbIds,
+  }
 }
 
 function printChanges(before: readonly CatalogImportMovie[], movies: readonly CatalogImportMovie[]) {
-  const existing = new Set(before.map(({ imdbId }) => imdbId))
-  const existingAnimation = new Set(before.filter(movie => movie.genres.includes('animation')).map(movie => movie.imdbId))
+  const existing = new Map(before.map(movie => [movie.imdbId, movie]))
   const selected = new Set(movies.map(({ imdbId }) => imdbId))
   const added = movies.filter(({ imdbId }) => !existing.has(imdbId))
-  const removed = before.filter(({ imdbId }) => !selected.has(imdbId))
-  const retagged = movies.filter(({ imdbId, genres }) => existing.has(imdbId) && !existingAnimation.has(imdbId) && genres.includes('animation'))
-  console.log(`Would add ${added.length}, remove ${removed.length} and retain ${movies.length - added.length} titles.`)
-  for (const { title, year, imdbId } of removed) console.log(`  - ${title} (${year}, ${imdbId})`)
+  const reactivated = movies.filter(({ imdbId }) => existing.get(imdbId)?.catalogActive === false)
+  const deactivated = before.filter(({ imdbId, catalogActive }) => catalogActive !== false && !selected.has(imdbId))
+  const retagged = movies.filter(({ imdbId, genres }) =>
+    existing.has(imdbId) && !existing.get(imdbId)!.genres.includes('animation') && genres.includes('animation'))
+  console.log(`Would add ${added.length}, reactivate ${reactivated.length}, deactivate ${deactivated.length} and retain ${movies.length - added.length - reactivated.length} active titles.`)
+  for (const { title, year, imdbId } of deactivated) console.log(`  - ${title} (${year}, ${imdbId})`)
   for (const { title, year, imdbId } of added) console.log(`  + ${title} (${year}, ${imdbId})`)
+  for (const { title, year, imdbId } of reactivated) console.log(`  + ${title} (${year}, ${imdbId}, reactivated)`)
   if (retagged.length) console.log(`Would add the animation genre to ${retagged.length} existing titles.`)
   for (const { title, year, imdbId } of retagged) console.log(`  ~ ${title} (${year}, ${imdbId})`)
 }
@@ -59,8 +69,16 @@ async function main(): Promise<void> {
     for (const failed of snapshot.failedPages) console.warn(`Wikidata request failed: ${failed}.`)
     if (snapshot.failedPages.length) throw new Error('The Wikidata export is incomplete. Retry the export before applying changes.')
 
-    const missingYears = before.filter(({ id, imdbId, year }) => bundledMovieImdbId(id) !== imdbId && year >= firstCatalogYear
-      && !Object.hasOwn(catalogExclusions, imdbId) && !Object.hasOwn(snapshot.verifiedReleaseYears, imdbId))
+    const nonFeature = new Set(snapshot.nonFeatureImdbIds)
+    const hasReleaseEvidence = ({ id, imdbId }: CatalogImportMovie) => bundledMovieImdbId(id) === imdbId
+      || catalogOverrides[imdbId]?.year !== undefined || Object.hasOwn(snapshot.verifiedReleaseYears, imdbId)
+    const missingYears = before.filter(movie => {
+      const { imdbId } = movie
+      if (movie.catalogActive === false || nonFeature.has(imdbId) || hasReleaseEvidence(movie)) return false
+      const override = catalogOverrides[imdbId]
+      const duration = override?.duration ?? movie.duration ?? movie.evidenceDuration ?? snapshot.verifiedDurations[imdbId] ?? null
+      return isSelectableCatalogMovie(override?.year ?? movie.year, imdbId, duration)
+    })
     if (missingYears.length) {
       throw new Error(`The export is missing release-year evidence for ${missingYears.length} existing titles. Create a fresh export.`)
     }
@@ -74,7 +92,7 @@ async function main(): Promise<void> {
     console.log(`Selected ${movies.length} films: ${known} known, ${movies.length - known} hidden.`)
     const coverage = catalogCoverage(movies)
     for (const { genre, total, known, hidden } of coverage) console.log(`  ${genre}: ${total} (${known} known, ${hidden} hidden)`)
-    if (movies.some(({ id, imdbId }) => bundledMovieImdbId(id) !== imdbId && !Object.hasOwn(snapshot.verifiedReleaseYears, imdbId))) {
+    if (movies.some(movie => !hasReleaseEvidence(movie))) {
       throw new Error('The export is missing release-year evidence for selected titles. Create a fresh export.')
     }
     validateMovieCatalog(movies)
@@ -88,8 +106,8 @@ async function main(): Promise<void> {
       if (snapshot.preview?.before !== preview.before || snapshot.preview?.selection !== preview.selection) {
         throw new Error('The input must match a successful preview of the current catalog. Generate a new file with --dry-run --output.')
       }
-      const { updated, removed } = await applyMovieCatalog(pool, before, movies)
-      console.log(`Wrote ${updated} new or updated titles and removed ${removed}. Catalog now contains ${movies.length}.`)
+      const { updated, deactivated } = await applyMovieCatalog(pool, before, movies)
+      console.log(`Wrote ${updated} new or updated titles and deactivated ${deactivated}. Catalog now contains ${movies.length} active titles.`)
     }
   } finally {
     await pool.end()

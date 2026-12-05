@@ -42,7 +42,7 @@ async function bootstrap(): Promise<void> {
       CROSS JOIN film_app.movie_synopsis_provider_gate CROSS JOIN film_app.participants
       WHERE movie_metadata_jobs.round_priority AND rooms.expires_at IS NOT NULL AND rooms.requires_start_revision IS NOT NULL
         AND solo_movie_rounds.expires_at IS NOT NULL AND participants.left_at IS NULL AND participants.last_seen_at IS NULL
-        AND rounds.superseded_at IS NULL AND movie_catalog.synopsis_attempts = 0
+        AND rounds.superseded_at IS NULL AND movie_catalog.catalog_active AND movie_catalog.synopsis_attempts = 0
         AND movie_catalog.synopsis_recovery_status IS NULL LIMIT 0`).catch(() => {
       throw new Error('Could not verify the room database. Check the connection and run the migrations.')
     })

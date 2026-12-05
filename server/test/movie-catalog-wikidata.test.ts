@@ -5,7 +5,7 @@ import { catalogBindingsWithReleaseEvidence, fetchCatalogSnapshot, verifyAnimate
 
 function movie(imdbId: string): CatalogImportMovie {
   return {
-    id: imdbId, imdbId, title: imdbId, year: 2010, duration: null,
+    id: imdbId, imdbId, title: imdbId, year: 2010, duration: 90,
     familiarity: 'known', genres: ['drama'], synopsis: null,
   }
 }
@@ -76,6 +76,7 @@ test('continues paging when dropping a first-page candidate can improve coverage
     year: { value: '2010' },
     sitelinks: { value: '30' },
     genre: { value: `http://www.wikidata.org/entity/${genre}` },
+    duration: { value: '90' },
   })
   const animated = candidate(8800002, wikidataGenres.animation)
   let extraPages = 0
@@ -115,11 +116,35 @@ test('Wikidata confirms years for existing IMDb IDs outside the candidate pages'
 
   const snapshot = await fetchCatalogSnapshot(60, [movie(reissue), movie(missing)])
 
-  assert.equal(snapshot.version, 3)
+  assert.equal(snapshot.version, 4)
   assert.deepEqual(snapshot.verifiedReleaseYears, { [reissue]: 1985 })
   assert.deepEqual(snapshot.releaseYearCheck, { missingImdbIds: [missing], failedImdbIds: [] })
   assert.deepEqual(snapshot.animatedImdbIds, [missing])
   assert.deepEqual(snapshot.failedPages, [])
+})
+
+test('Wikidata carries non-feature classifications and verified runtime into selection', async (t) => {
+  const short = 'tt7000001'
+  const feature = 'tt7000002'
+  t.mock.method(globalThis, 'fetch', async (_input: URL, options?: RequestInit) => {
+    const query = options?.body instanceof URLSearchParams ? options.body.get('query') : null
+    if (!query?.includes('MIN(YEAR(?release))')) return result([])
+    assert.match(query, /wd:Q24862/)
+    assert.match(query, /wd:Q21191270/)
+    assert.match(query, /wd:Q5398426/)
+    assert.doesNotMatch(query, /wd:Q506240/)
+    return result([
+      { imdb: { value: short }, year: { value: '2010' }, duration: { value: '90' }, nonFeature: { value: '1' } },
+      { imdb: { value: feature }, year: { value: '2010' }, duration: { value: '62' }, nonFeature: { value: '0' } },
+    ])
+  })
+
+  const existing = [{ ...movie(short), duration: null }, { ...movie(feature), duration: null }]
+  const snapshot = await fetchCatalogSnapshot(60, existing)
+  assert.deepEqual(snapshot.nonFeatureImdbIds, [short])
+  const { movies } = selectCatalogMovies(catalogBindingsWithReleaseEvidence(snapshot), 60, 2025, existing)
+  assert.equal(movies.find(({ imdbId }) => imdbId === feature)?.duration, 62)
+  assert.ok(movies.every(({ imdbId }) => imdbId !== short))
 })
 
 test('Wikidata candidate periods operate on the earliest release across statement ranks', async (t) => {

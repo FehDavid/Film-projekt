@@ -1,6 +1,8 @@
-﻿import { catalogExclusions } from './catalog-exclusions.js'
+﻿import { catalogNonFeatureIds } from './catalog-editorial.js'
+import { catalogExclusions } from './catalog-exclusions.js'
 
 export const firstCatalogYear = 1990
+export const minimumFeatureMinutes = 60
 export const minimumGenreCoverage = 150
 export const catalogTarget = 2000
 
@@ -74,4 +76,12 @@ export function bundledMovieImdbId(id: string): string | undefined {
 
 export function isCatalogMovieEligible(year: number, imdbId: string): boolean {
   return Number.isInteger(year) && year >= firstCatalogYear && !Object.hasOwn(catalogExclusions, imdbId)
+}
+
+export function isFeatureRuntime(duration: number | null): boolean {
+  return duration !== null && Number.isSafeInteger(duration) && duration >= minimumFeatureMinutes
+}
+
+export function isSelectableCatalogMovie(year: number, imdbId: string, duration: number | null): boolean {
+  return isCatalogMovieEligible(year, imdbId) && isFeatureRuntime(duration) && !catalogNonFeatureIds.has(imdbId)
 }

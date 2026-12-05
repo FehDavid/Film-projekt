@@ -33,9 +33,9 @@ async function enqueueCatalogMetadata(db: Pick<Pool, 'query'>): Promise<void> {
   await db.query(`INSERT INTO film_app.movie_metadata_jobs (movie_id)
     SELECT c.id FROM film_app.movie_catalog c
     LEFT JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
-    WHERE m.movie_id IS NULL OR (m.updated_at < now() - ${cacheTtl}
+    WHERE c.catalog_active AND (m.movie_id IS NULL OR (m.updated_at < now() - ${cacheTtl}
       AND (m.poster_url IS NULL OR m.imdb_rating IS NULL)) OR
-      (nullif(btrim(c.synopsis), '') IS NULL AND c.synopsis_source IS NULL AND c.synopsis_issue IS NULL)
+      (nullif(btrim(c.synopsis), '') IS NULL AND c.synopsis_source IS NULL AND c.synopsis_issue IS NULL))
     ORDER BY c.id ON CONFLICT (movie_id) DO UPDATE SET attempts = 0, available_at = now()
     WHERE movie_metadata_jobs.attempts >= $1 AND movie_metadata_jobs.available_at <= now()`, [maxAttempts])
 }
@@ -179,7 +179,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
         FROM film_app.movie_metadata_jobs j
         JOIN film_app.movie_catalog c ON c.id = j.movie_id
         LEFT JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
-        WHERE j.attempts < $1 AND (NOT $3::boolean OR j.round_priority)
+        WHERE j.attempts < $1 AND (c.catalog_active OR j.round_priority) AND (NOT $3::boolean OR j.round_priority)
         ORDER BY (GREATEST(j.available_at, j.leased_until) <= now()) DESC,
           CASE WHEN GREATEST(j.available_at, j.leased_until) <= now() THEN j.round_priority ELSE false END DESC,
           CASE WHEN GREATEST(j.available_at, j.leased_until) <= now() THEN c.synopsis_recovery_pilot ELSE false END DESC,

@@ -1,4 +1,5 @@
-import { bundledMovieImdbId, isCatalogMovieEligible } from '../shared/movie-catalog-policy.js'
+import { catalogHybridIds } from '../shared/catalog-editorial.js'
+import { bundledMovieImdbId, isSelectableCatalogMovie } from '../shared/movie-catalog-policy.js'
 import { roundSize, type Genre, type Movie, type MovieSelection, type Preference } from './movie-types.js'
 
 export { genres, roundSize } from './movie-types.js'
@@ -86,12 +87,19 @@ export const bundledCatalog: readonly Movie[] = (['known', 'hidden'] as const).f
   }))
 })
 
-export const catalog = bundledCatalog.filter(({ id, year }) => {
+export const catalog = bundledCatalog.filter(({ id, year, duration }) => {
   const imdbId = bundledMovieImdbId(id)
-  return imdbId !== undefined && isCatalogMovieEligible(year, imdbId)
+  return imdbId !== undefined && isSelectableCatalogMovie(year, imdbId, duration)
 })
 
-export function selectMovies(preferences: Preference[], offset = 0, source = catalog, excludeMovieIds: readonly string[] = []): MovieSelection {
+type SelectionCandidate = Movie & { imdbId?: string }
+
+export function selectMovies(
+  preferences: Preference[],
+  offset = 0,
+  source: readonly SelectionCandidate[] = catalog,
+  excludeMovieIds: readonly string[] = [],
+): MovieSelection {
   const demand = new Map<Genre, number>()
   let knownWeight = 0
   for (const preference of preferences) {
@@ -112,7 +120,12 @@ export function selectMovies(preferences: Preference[], offset = 0, source = cat
   const movies: Movie[] = []
   const previous = new Set(excludeMovieIds)
   const rotation = Number.isSafeInteger(offset) ? offset : 0
-  const available = demand.has('animation') ? [...source] : source.filter(movie => !movie.genres.includes('animation'))
+  const animationRequested = demand.has('animation')
+  const available = source.filter(movie => {
+    const imdbId = movie.imdbId ?? bundledMovieImdbId(movie.id) ?? movie.id
+    return isSelectableCatalogMovie(movie.year, imdbId, movie.duration)
+      && (animationRequested || !movie.genres.includes('animation') || catalogHybridIds.has(imdbId))
+  })
   let expanded = false
 
   const matchesGenre = (movie: Movie) => !demand.size || movie.genres.some((genre) => demand.has(genre))
@@ -136,7 +149,7 @@ export function selectMovies(preferences: Preference[], offset = 0, source = cat
     }
 
     let bestScore = -1
-    const strongest: Movie[] = []
+    const strongest: SelectionCandidate[] = []
     for (const candidate of candidates) {
       const candidateScore = score(candidate)
       if (candidateScore > bestScore) {
@@ -146,9 +159,10 @@ export function selectMovies(preferences: Preference[], offset = 0, source = cat
       if (candidateScore === bestScore) strongest.push(candidate)
     }
     const index = ((rotation % strongest.length) + strongest.length) % strongest.length
-    const movie = strongest[index]
+    const candidate = strongest[index]
+    const { imdbId: _imdbId, ...movie } = candidate
     movies.push(movie)
-    available.splice(available.indexOf(movie), 1)
+    available.splice(available.indexOf(candidate), 1)
     remaining[movie.familiarity]--
     for (const genre of movie.genres) coverage.set(genre, (coverage.get(genre) ?? 0) + 1)
   }

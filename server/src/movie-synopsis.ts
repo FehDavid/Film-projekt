@@ -221,7 +221,7 @@ export async function processMovieSynopsis(
     const quota = config.provider === 'gemini' ? config.quota : undefined
     const { rows: candidates } = await db.query<SynopsisCandidate & { id: string; synopsis_attempts: number }>(`
       SELECT id, imdb_id, title, year, synopsis_source, synopsis_attempts FROM film_app.movie_catalog
-      WHERE nullif(btrim(synopsis), '') IS NULL AND synopsis_source IS NOT NULL AND synopsis_issue IS NULL
+      WHERE catalog_active AND nullif(btrim(synopsis), '') IS NULL AND synopsis_source IS NOT NULL AND synopsis_issue IS NULL
         AND synopsis_attempts < $1 AND (synopsis_next_attempt_at IS NULL OR synopsis_next_attempt_at <= now())
         AND (NOT $3::boolean OR synopsis_recovery_pilot)
       ORDER BY synopsis_next_attempt_at NULLS FIRST, id LIMIT $2`, [maxAttempts, quota ? geminiBatchSize : 1, config.pilotOnly ?? false])
@@ -273,7 +273,7 @@ export async function processMovieSynopsis(
         synopsis_attempts = synopsis_attempts + 1,
         synopsis_next_attempt_at = clock_timestamp() + $7::double precision * interval '1 millisecond'
         WHERE id = $1 AND imdb_id = $2 AND synopsis_source = $3 AND synopsis_attempts = $4
-          AND nullif(btrim(synopsis), '') IS NULL AND synopsis_issue IS NULL`,
+          AND catalog_active AND nullif(btrim(synopsis), '') IS NULL AND synopsis_issue IS NULL`,
       [movie.id, movie.imdb_id, movie.synopsis_source, movie.synopsis_attempts, synopsis ?? null, issue, retryMs])
     }
     return { kind: 'worked' }

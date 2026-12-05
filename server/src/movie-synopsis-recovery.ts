@@ -12,7 +12,7 @@ interface RecoveryTitle {
 export const maxSynopsisRecoveryBatch = 20
 
 const legacyCandidates = `SELECT id, imdb_id, title, year FROM film_app.movie_catalog
-  WHERE synopsis_recovery_status = 'eligible' AND nullif(btrim(synopsis), '') IS NULL
+  WHERE catalog_active AND synopsis_recovery_status = 'eligible' AND nullif(btrim(synopsis), '') IS NULL
     AND synopsis_source IS NULL AND synopsis_issue = 'missing-source'
   ORDER BY imdb_id LIMIT $1`
 
@@ -100,7 +100,7 @@ export async function reportMovieSynopses(pool: Pick<Pool, 'query'>) {
       synopsis_attempts AS generation_attempts, synopsis_next_attempt_at AS next_generation_attempt_at,
       synopsis_recovery_status AS recovery_status, synopsis_recovery_pilot AS recovery_pilot,
       ${synopsisSourceAvailable} AS source_available
-    FROM ${synopsisWithJob} ORDER BY imdb_id`)
+    FROM ${synopsisWithJob} WHERE c.catalog_active ORDER BY imdb_id`)
   const missing = rows.filter(row => row.reason !== 'complete')
   const recovery: Record<SynopsisState | 'eligible' | 'selected', number> = {
     eligible: 0, selected: 0, complete: 0, 'missing-source': 0, 'waiting-for-source': 0,

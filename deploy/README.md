@@ -2,17 +2,69 @@
 
 ## Render Free
 
-A gyökérkönyvtárban lévő `render.yaml` egyetlen frankfurti Free webszolgáltatást állít be. A React-oldal, a REST API és a Socket.IO ugyanazon az `onrender.com` címen érhető el. A Render biztosítja a HTTPS-t és a WebSocket továbbítását. [Render Blueprint](https://render.com/docs/blueprint-spec) · [WebSocket a Renderen](https://render.com/docs/websocket)
+A Render a GitHubról tölti le a Filmest kódját, az alkalmazás pedig a meglévő Supabase-adatbázist használja. A [render.yaml](../render.yaml) egy frankfurti **Free Web Service**-t állít be. A weboldal, az API és a társas játék ugyanazon a Render által kiosztott nyilvános HTTPS-címen működik. [Render webszolgáltatások](https://render.com/docs/web-services)
 
-1. Ellenőrizd, hogy a Supabase adatbázison legalább a 014-es migráció alkalmazva van. Új adatbázisnál vagy függő migrációnál készíts mentést, majd futtasd a projekt gyökerében az `npm.cmd run db:migrate` parancsot. A migrációs adatbázis-kapcsolat a helyi környezetben marad.
-2. A nyilvános kiadás előtt ellenőrizd a ReelDB-kulcs feltételeit a mentett poszterhivatkozások, pontszámok és a forrásszöveg felhasználásával készült leírások közzétételére. A kulcs elhagyásával a szerver továbbra is megjeleníti a korábban mentett adatokat. [ReelDB dokumentáció](https://reeldb.io/)
-3. Töltsd fel a kiadandó verziót a GitHub `main` ágára. A Render felületén hozz létre **Blueprint** telepítést ebből a repóból. Ellenőrizd, hogy a webszolgáltatás csomagja **Free**.
-4. `DATABASE_URL` értékként add meg a Supabase Session pooler korlátozott `film_app_runtime` kapcsolatát. `ROOM_SESSION_SECRET` értékhez generálj 64 hexadecimális karaktert a `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` paranccsal. Újraindításkor tartsd meg ezt az értéket. A `PUBLIC_ORIGIN` alapból a Render nyilvános URL-jét veszi fel. A kulcsokat a Render környezeti változói között tárold.
-5. Add meg a `VITE_PRIVACY_OPERATOR_NAME` és a `VITE_PRIVACY_CONTACT_EMAIL` változókat a közzétehető névvel és kapcsolattartási címmel. Az értékek a frontend build során a súgó adatkezelési tájékoztatójába kerülnek. Első Blueprint telepítéskor add meg őket a telepítési űrlapon. Meglévő szolgáltatásnál az **Environment** oldalon válaszd a **Save, rebuild, and deploy** lehetőséget. Ellenőrizd a megjelenésüket az éles buildben. [Render környezeti változók](https://render.com/docs/configure-environment-variables#in-the-render-dashboard)
-6. Ellenőrizd, hogy a `/readyz` válasza `200`. Asztali böngészőből hozz létre szobát, mobilnetes iPhone-on Safariban nyisd meg a meghívót. Válasszatok műfajt és szavazzatok. Szavazás közben frissítsd az egyik oldalt és ellenőrizd, hogy a már leadott szavazat megmaradt. Hasonlítsd össze a két eszközön a Top 3-at. A hálózati eszközökben ellenőrizd a WSS-kapcsolatot, és külön próbáld ki a csak pollinggal működő kapcsolatot. [Render WebSocket](https://render.com/docs/websocket)
-7. A link megosztása előtt zárd be a teszteléshez használt lapokat, állítsd le az esetleges külső állapotpróbákat, és hagyd tétlenül a szolgáltatást legalább 15 percig. Nyiss újra egy meghívót, és ellenőrizd, hogy a felébredés után a `/readyz` ismét `200`, és lehet csatlakozni. [Render Free korlátai](https://render.com/docs/free#spinning-down-on-idle)
+### 1. Készítsd elő a Supabase-adatbázist
 
-A `REELDB_API_KEY` opcionális. A Render-változat vele a kiválasztott filmeket frissíti, és betölti a Supabase-ben már mentett adatokat. A teljes katalógus előtöltése és az AI-leírások tömeges feldolgozása a helyi szerveren futtatható. A Free szolgáltatás tétlenség után leállhat, a következő látogatás indítja újra. [Render Free korlátai](https://render.com/docs/free)
+1. Nyisd meg azt a Supabase-projektet, amelyben a Filmest katalógusa van. Ha **Resume project** gombot látsz, kattints rá. Új adatbázishoz kövesd a projekt adatbázis- és katalógusbeállítási útmutatóját. [Supabase-projektlista](https://supabase.com/dashboard/projects) · [Adatbázis beállítása](../README.md#adatbázis-beállítása) · [Katalógus betöltése](../README.md#a-magyar-filmes-katalógus-betöltése)
+2. A Filmestnek fenntartott projekten az **Integrations → Data API** oldalon kapcsold ki az **Enable Data API** kapcsolót. A `film_app` séma maradjon ki az **Exposed schemas** listából. A **Database → Settings → SSL Configuration** alatt legyen bekapcsolva az **Enforce SSL on incoming connections**. [Data API beállítások](https://supabase.com/dashboard/project/_/integrations/data_api/overview) · [Adatbázis-beállítások](https://supabase.com/dashboard/project/_/database/settings)
+3. Nyisd meg a **SQL Editor → New query** felületet, illeszd be a lekérdezést, majd kattints a **Run** gombra. [Supabase SQL Editor](https://supabase.com/dashboard/project/_/sql/new)
+
+   ```sql
+   SELECT filename
+   FROM film_app.schema_migrations
+   ORDER BY filename;
+   ```
+
+   A kiadandó verzió `server/migrations` mappájában lévő összes migráció szerepeljen a listában. Ebben a verzióban a legutóbbi a `015_catalog_active_membership.sql`. Ha függő migráció van, készíts mentést, ellenőrizd, hogy a helyi `server/.env` adatbázis-URL-jei ehhez a projekthez tartoznak, majd a kiadandó kódból futtasd a `npm.cmd run db:migrate` parancsot a projekt gyökerében. Várd meg az `Az adatbázis migrációja kész.` üzenetet. Már működő Render-szolgáltatásnál ezt a GitHubra feltöltés előtt végezd el, mert a `main` frissítése automatikus telepítést indít. [Supabase-mentés](https://supabase.com/docs/guides/platform/backups) · [Migrációs fájlok](../server/migrations)
+
+A nyilvános kiadás előtt ellenőrizd a ReelDB-kulcsodhoz tartozó feltételeket a mentett poszterhivatkozások, pontszámok és a forrásszöveg alapján készült leírások közzétételére. A Filmest a már mentett adatokat kulcs nélkül is megjeleníti. A `REELDB_API_KEY` opcionális a Renderen. A teljes katalógus előtöltése és az AI-leírások tömeges feldolgozása a helyi szerveren futtatható. [ReelDB dokumentáció](https://reeldb.io/)
+
+### 2. Csatlakoztasd a GitHub-repót a Renderhez
+
+1. A GitHubon nyisd meg a Filmest `main` ágát. Ellenőrizd, hogy a kiadandó commit és a gyökérben lévő `render.yaml` is látható. Ha a kiadandó módosítások még csak helyben vannak, VS Code-ban a **Source Control** panelen a fájlok melletti **+** gombbal jelöld ki őket, majd kattints a **Commit**, utána a **Sync Changes** gombra. A repó maradhat privát. [Filmest a GitHubon](https://github.com/FehDavid/Film-projekt/tree/main)
+2. Jelentkezz be a Renderbe. Válassz **Hobby** munkaterületet, majd a jobb felső sarokban kattints a **+ New → Blueprint** menüre. A `FehDavid/Film-projekt` repó mellett kattints a **Connect** gombra. Ha ehhez a repóhoz már létrehoztad a Filmest szolgáltatást, nyisd meg a meglévő `filmest` szolgáltatást, és folytasd a következő szakasszal az **Environment** oldalon. [Render Dashboard](https://dashboard.render.com/) · [Render-regisztráció](https://dashboard.render.com/register) · [Filmest Blueprint közvetlenül](https://dashboard.render.com/blueprint/new?repo=https%3A%2F%2Fgithub.com%2FFehDavid%2FFilm-projekt)
+3. Ha a repó hiányzik a listából, nyisd meg a Render GitHub-alkalmazásának beállítását. A `FehDavid` fiókban a **Repository access → Only select repositories** alatt add hozzá a `Film-projekt` repót. Kattints az **Install** vagy a **Save** gombra, majd térj vissza a Render űrlapjára. Ha a GitHub-fiókot még nem csatlakoztattad a Renderhez, a **Git Deployment Credentials → Add credential → GitHub** útvonalon megteheted. [Render GitHub-hozzáférés](https://github.com/apps/render/installations/new) · [Render Account Settings](https://dashboard.render.com/u/settings)
+4. Az új Blueprint űrlapon a **Blueprint Name** mezőbe írd be, hogy `Filmest`, a **Branch** legyen `main`, a **Blueprint Path** pedig `render.yaml`. Az előnézetben egy `filmest` nevű **Web Service** szerepeljen **Free** csomaggal, **Frankfurt** régióban. [Render Blueprint útmutató](https://render.com/docs/infrastructure-as-code#connect-and-deploy-your-blueprint)
+
+A **Hobby** a munkaterület, a **Free** a `filmest` szolgáltatás csomagja. A **Billing → Monthly Included Usage** résznél követheted a kereteket. Fizetési mód nélküli munkaterületen a forgalmi keret túllépése szünetelteti a szolgáltatást, a buildkereté pedig az új buildeket. [Render Billing](https://dashboard.render.com/billing) · [Render számlázási GYIK](https://render.com/docs/faq#all-of-my-services-run-on-free-instances-can-i-still-be-billed)
+
+### 3. Töltsd ki a négy mezőt és indítsd el a kiadást
+
+A VS Code-ban nyisd meg a **Terminal → New Terminal** menüpontot, és PowerShellben generálj egy munkamenetkulcsot:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+Az első Blueprint-telepítés űrlapján add meg a következő változókat:
+
+| Render-mező | Beírandó érték |
+| --- | --- |
+| `DATABASE_URL` | A helyi `server/.env` fájl `DATABASE_URL=` sorában az `=` utáni teljes érték, a külső idézőjelek nélkül. A Supabase Session pooler címe a `5432` portot, a felhasználónév a `film_app_runtime.<projektazonosító>` alakot használja. |
+| `ROOM_SESSION_SECRET` | A terminálban generált 64 hexadecimális karakter. Ugyanezt az értéket használd a következő telepítéseknél is. |
+| `VITE_PRIVACY_OPERATOR_NAME` | Az üzemeltető nyilvánosan megjeleníthető neve. |
+| `VITE_PRIVACY_CONTACT_EMAIL` | A látogatóknak szóló nyilvános kapcsolattartási e-mail-cím. |
+
+A `server/.env` fájl és az adminisztrátori `MIGRATION_DATABASE_URL` maradjon a gépeden. A Blueprint beállítja a build- és indítási parancsot, valamint a CA-tanúsítvány útvonalát. A `PUBLIC_ORIGIN` alapértelmezésben a Render által kiosztott HTTPS-cím. [A Blueprint változói](https://render.com/docs/blueprint-spec#prompting-for-secret-values)
+
+Új szolgáltatásnál kattints a **Deploy Blueprint** gombra. Egyes felületeken a gomb neve **Apply**. Meglévő szolgáltatásnál a **filmest → Environment** oldalon állítsd be a mezőket, majd kattints a **Save, rebuild, and deploy** gombra. A két `VITE_` értéket a build illeszti be az adatkezelési tájékoztatóba. [Első Blueprint-telepítés](https://render.com/tutorials/firstdeploy/deploy-once-dashboard-or-mcp) · [Render Environment beállítások](https://render.com/docs/configure-environment-variables#in-the-render-dashboard)
+
+### 4. Keresd meg a nyilvános linket és próbáld ki
+
+1. A telepítés folyamatjelzőjén nyisd meg a `filmest` szolgáltatást. A **Deploys** fülön várd meg, amíg a legfrissebb telepítés állapota **Live**. A megosztható `https://…onrender.com` címet a szolgáltatás fejlécéből másold ki. [A kiadás és a nyilvános cím helye](https://render.com/tutorials/firstdeploy/deploy-once-dashboard-or-mcp#where-to-check-the-deploy)
+2. Nyisd meg a címet, majd írd a végére a `/readyz` útvonalat. A várt válasz `200`, a törzs `{"status":"ok"}`. A főoldalon a **Hogyan működik? → Adatkezelés** résznél ellenőrizd az üzemeltető nevét és e-mail-címét.
+3. Számítógépen a **Társasággal filmezünk** módban hozz létre próbaszobát. A **Másolás** gombbal kimásolt meghívót nyisd meg mobilnetes telefonon, iPhone-on Safariban. Válasszatok műfajt, szavazzatok, majd szavazás közben frissítsd az egyik oldalt. A korábbi szavazat maradjon meg, és a végén mindkét eszközön ugyanazok az ajánlott filmek jelenjenek meg.
+4. A böngésző fejlesztői eszközeiben a **Network → WS** alatt keresd a `/socket.io/` kapcsolatot. A sikeres WebSocket-kérés státusza `101`. A HTTP polling kézfogásához nyisd meg a saját cím végén a `/socket.io/?EIO=4&transport=polling` útvonalat. A válasz `0{` karakterekkel kezdődik. A teljes szobafrissítést külön próbáld ki WebSocket nélküli tesztklienssel is. [WebSocket a Renderen](https://render.com/docs/websocket)
+5. Zárd be a tesztlapokat, állítsd le az esetleges külső állapotpróbákat, és hagyd az oldalt forgalom nélkül legalább 15 percig. Ezután nyisd meg újra a meghívót. A Free szolgáltatás ébredése nagyjából egy percig tarthat. Ellenőrizd, hogy ismét lehet csatlakozni, és a `/readyz` `200` választ ad. Az általános megosztáshoz a főoldal HTTPS-címét használd. [Render Free és az ébredés](https://render.com/docs/free#spinning-down-on-idle)
+
+### Ha elakad a telepítés
+
+| Amit látsz | Hol ellenőrizd |
+| --- | --- |
+| **Build failed** | **filmest → Deploys → a sikertelen kiadás sora**. Itt találod a buildnaplót és a kiadott commitot. |
+| Az alkalmazás induláskor leáll, vagy a `/readyz` tartósan `503` | **filmest → Logs**. Ellenőrizd a **filmest → Environment** oldalon a `DATABASE_URL`-t, a Supabase-projekt aktív állapotát és az alkalmazott migrációkat. |
+| Hiányzik az üzemeltető neve vagy e-mail-címe | **filmest → Environment**. Ellenőrizd mindkét `VITE_PRIVACY_` mezőt, majd válaszd a **Save, rebuild, and deploy** lehetőséget. |
 
 ## Saját szerver Caddyval
 

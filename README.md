@@ -29,7 +29,9 @@ Az egyéni szavazás a `npm run dev` paranccsal a helyi tartalék katalógusról
 
 3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A frissítés 2 000 egyedi IMDb-azonosítót, műfajonként legalább 150 filmet és mindkét ismertségi csoportot ellenőrzi. A megtartott filmek aktuális leírásait megőrzi. A cserék egyetlen tranzakcióban kerülnek a katalógusba. A korábban elmentett próbaimporthoz készíts új előnézetet a `--dry-run --input $catalogExport --output` kapcsolókkal és új kimeneti fájllal.
 
-Az új körök az 1990-től megjelent filmek közül válogatnak. A korhatár önmagában nem kizáró ok. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek IMDb-azonosítói és forrásai a `shared/catalog-exclusions.ts` fájlban szerepelnek.
+Az új körök az 1990-től megjelent, legalább 60 perces, önálló filmek közül válogatnak. A teljesen animációs filmekhez válaszd ki az Animáció műfajt. Az igazolt élőszereplős–animációs hibridek más műfajuk alapján is bekerülhetnek. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek a `shared/catalog-exclusions.ts` fájlban szerepelnek. Az ellenőrzött adatjavításokat és a formátum miatt félretett címeket a `shared/catalog-editorial.ts` tartalmazza.
+
+Az ellenőrzött katalógusjavításokat az `npm.cmd run movies:catalog:repair -- --dry-run --output <előnézet.json>` paranccsal lehet előnézni. A 015-ös migráció után az `npm.cmd run movies:catalog:repair -- --input <előnézet.json> --backup <mentés.json>` alkalmazza a változásokat, és megőrzi az érintett mezők korábbi értékeit. A félretett filmek adatai tárolva maradnak. A 2 000 címre vonatkozó cél az aktív válogatásra érvényes.
 
 A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlban add meg `REELDB_API_KEY` néven. A 007-es migráció alkalmazása után a szerver a katalógus hiányzó adatait háttérben tölti be. A szavazási körök címei elsőbbséget kapnak, a már eltárolt poszterlinkeket és IMDb-pontszámokat pedig a kör adataival együtt küldi el a szerver. [ReelDB](https://reeldb.io/)
 

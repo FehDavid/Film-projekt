@@ -1,3 +1,4 @@
+import { catalogHybridIds, catalogOverrides } from '../../shared/catalog-editorial.js'
 import { bundledMovieImdbId, catalogTarget, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
 import { catalogCoverage, firstCatalogYear, selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type WikidataBinding } from './movie-catalog-import.js'
 
@@ -10,14 +11,24 @@ const minimumAnimationBatchSize = 25
 const queryTimeoutMs = 15_000
 const imdbPattern = /^tt\d{7,62}$/
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
-const reviewedAnimatedHybrids = new Set([
-  // Another Day of Life (60 minutes of animation in the production press kit).
-  // https://anotherdayoflifefilm.com/_download/ADOL_presspack_EN_2019-04-11.pdf
-  'tt2967856',
-  // The SpongeBob Movie: Sponge on the Run (Paramount classifies it as Animation).
-  // https://www.paramount.com/movies/the-spongebob-movie-sponge-on-the-run
-  'tt4823776',
-])
+const nonFeatureClasses = [
+  'Q24862', // short film
+  'Q5398426', // television series
+  'Q3464665', // television season
+  'Q21191270', // television series episode
+  'Q1259759', // miniseries
+  'Q1261214', // television special
+  'Q140299056', // stand-up special
+  'Q430525', // concert film
+]
+
+const filmRuntime = `
+  ?film p:P2047 ?durationStatement.
+  ?durationStatement a wikibase:BestRank; psn:P2047 ?runtime.
+  ?runtime wikibase:quantityUnit wd:Q11574; wikibase:quantityAmount ?seconds.
+  BIND(FLOOR(?seconds / 60) AS ?minutes)
+  FILTER(?minutes > 0 && ?minutes <= 1440)
+`
 
 // Wikidata's live-action/animated class also covers films with incidental animation.
 const animatedFilmClass = `
@@ -33,26 +44,35 @@ interface GenrePeriod {
 
 export interface CatalogSnapshot {
   source: typeof wikidataEndpoint
-  version: 3
+  version: 4
   retrievedAt: string
   bindings: WikidataBinding[]
   failedPages: string[]
   verifiedReleaseYears: Record<string, number>
+  verifiedDurations: Record<string, number>
   animatedImdbIds: string[]
+  nonFeatureImdbIds: string[]
   releaseYearCheck?: { missingImdbIds: string[]; failedImdbIds: string[] }
 }
 
-export function catalogBindingsWithReleaseEvidence({ bindings, verifiedReleaseYears }: CatalogSnapshot): WikidataBinding[] {
+export function catalogBindingsWithReleaseEvidence(
+  { bindings, verifiedReleaseYears, verifiedDurations, nonFeatureImdbIds }: CatalogSnapshot,
+): WikidataBinding[] {
+  const nonFeature = new Set(nonFeatureImdbIds)
+  const verified = new Set([...Object.keys(verifiedReleaseYears), ...Object.keys(verifiedDurations), ...nonFeature])
   return [
     ...bindings.map(binding => {
       const imdbId = binding?.imdb?.value
-      if (imdbId && !Object.hasOwn(verifiedReleaseYears, imdbId)) {
-        return { film: binding.film, imdb: binding.imdb, year: binding.year }
+      if (imdbId && !Object.hasOwn(verifiedReleaseYears, imdbId) && catalogOverrides[imdbId]?.year === undefined) {
+        return { film: binding.film, imdb: binding.imdb, year: binding.year, nonFeature: binding.nonFeature }
       }
       return binding
     }),
-    ...Object.entries(verifiedReleaseYears).map(([imdbId, year]) => ({
-      imdb: { value: imdbId }, year: { value: String(year) },
+    ...[...verified].map(imdbId => ({
+      imdb: { value: imdbId },
+      year: Object.hasOwn(verifiedReleaseYears, imdbId) ? { value: String(verifiedReleaseYears[imdbId]) } : undefined,
+      duration: Object.hasOwn(verifiedDurations, imdbId) ? { value: String(verifiedDurations[imdbId]) } : undefined,
+      nonFeature: nonFeature.has(imdbId) ? { value: '1' } : undefined,
     })),
   ]
 }
@@ -82,13 +102,7 @@ SELECT ?film ?imdb ?label ?sitelinks ?genre ?year (MIN(?official) AS ?localizedT
     OFFSET ${offset}
   }
   OPTIONAL { ?film wdt:P1476 ?official. FILTER(LANG(?official) = "hu") }
-  OPTIONAL {
-    ?film p:P2047 ?durationStatement.
-    ?durationStatement a wikibase:BestRank; psn:P2047 ?runtime.
-    ?runtime wikibase:quantityUnit wd:Q11574; wikibase:quantityAmount ?seconds.
-    BIND(ROUND(?seconds / 60) AS ?minutes)
-    FILTER(?minutes > 0 && ?minutes <= 1440)
-  }
+  OPTIONAL { ${filmRuntime} }
 }
 GROUP BY ?film ?imdb ?label ?sitelinks ?genre ?year
 ORDER BY DESC(?sitelinks) ?film ?imdb`
@@ -96,11 +110,19 @@ ORDER BY DESC(?sitelinks) ?film ?imdb`
 
 function releaseYearQuery(imdbIds: readonly string[]): string {
   return `
-SELECT ?imdb (MIN(YEAR(?release)) AS ?year) WHERE {
+SELECT ?imdb (MIN(YEAR(?release)) AS ?year) (MAX(?minutes) AS ?duration) (MAX(?nonFeatureValue) AS ?nonFeature) WHERE {
   VALUES ?imdb { ${imdbIds.map((id) => JSON.stringify(id)).join(' ')} }
-  ?film wdt:P345 ?imdb; p:P577 ?statement.
-  ?statement ps:P577 ?release; wikibase:rank ?rank.
-  FILTER(?rank != wikibase:DeprecatedRank && DATATYPE(?release) = xsd:dateTime)
+  ?film wdt:P345 ?imdb.
+  OPTIONAL {
+    ?film p:P577 ?statement.
+    ?statement ps:P577 ?release; wikibase:rank ?rank.
+    FILTER(?rank != wikibase:DeprecatedRank && DATATYPE(?release) = xsd:dateTime)
+  }
+  OPTIONAL { ${filmRuntime} }
+  BIND(IF(EXISTS {
+    VALUES ?nonFeatureClass { ${nonFeatureClasses.map(id => `wd:${id}`).join(' ')} }
+    ?film (wdt:P31|wdt:P136)/wdt:P279* ?nonFeatureClass.
+  }, 1, 0) AS ?nonFeatureValue)
 }
 GROUP BY ?imdb`
 }
@@ -182,7 +204,7 @@ async function loadBindings(query: string, method: 'GET' | 'POST'): Promise<Wiki
 
 export async function verifyAnimatedMovies(imdbIds: readonly string[]): Promise<string[]> {
   const ids = [...new Set(imdbIds.filter(id => imdbPattern.test(id)))].sort()
-  const animated = new Set(ids.filter(id => reviewedAnimatedHybrids.has(id)))
+  const animated = new Set(ids.filter(id => catalogHybridIds.has(id)))
 
   async function verifyBatch(batch: string[]): Promise<void> {
     let bindings: WikidataBinding[]
@@ -234,15 +256,26 @@ async function loadReleaseYears(
     const bindings = await loadBindings(releaseYearQuery(imdbIds), 'POST')
     const requested = new Set(imdbIds)
     const years = new Map<string, number>()
+    const durations = new Map<string, number>()
+    const nonFeature = new Set<string>()
     for (const binding of bindings) {
       const imdbId = binding?.imdb?.value
-      const year = Number(binding?.year?.value)
-      if (!imdbId || !requested.has(imdbId) || !/^\d+$/.test(binding?.year?.value ?? '') || !Number.isSafeInteger(year) || year < 1) {
-        throw new QueryError('Invalid IMDb release year result', false)
+      const year = binding?.year?.value
+      const duration = binding?.duration?.value
+      const flag = binding?.nonFeature?.value
+      if (!imdbId || !requested.has(imdbId)
+        || (year !== undefined && (!/^\d+$/.test(year) || !Number.isSafeInteger(Number(year)) || Number(year) < 1))
+        || (duration !== undefined && (!/^\d+(?:\.0+)?$/.test(duration) || Number(duration) < 1 || Number(duration) > 1440))
+        || (flag !== undefined && flag !== '0' && flag !== '1')) {
+        throw new QueryError('Invalid IMDb release evidence', false)
       }
-      years.set(imdbId, Math.min(year, years.get(imdbId) ?? year))
+      if (year !== undefined) years.set(imdbId, Math.min(Number(year), years.get(imdbId) ?? Infinity))
+      if (duration !== undefined) durations.set(imdbId, Math.max(Number(duration), durations.get(imdbId) ?? 0))
+      if (flag === '1') nonFeature.add(imdbId)
     }
     for (const [imdbId, year] of years) snapshot.verifiedReleaseYears[imdbId] = year
+    for (const [imdbId, duration] of durations) snapshot.verifiedDurations[imdbId] = duration
+    snapshot.nonFeatureImdbIds.push(...nonFeature)
     check.missingImdbIds.push(...imdbIds.filter((id) => !years.has(id)))
   } catch (error) {
     if (!(error instanceof QueryError)) throw error
@@ -271,17 +304,20 @@ export async function fetchCatalogSnapshot(
   const releaseYearCheck: ReleaseYearCheck = { missingImdbIds: [], failedImdbIds: [] }
   const snapshot: CatalogSnapshot = {
     source: wikidataEndpoint,
-    version: 3,
+    version: 4,
     retrievedAt,
     bindings: [],
     failedPages: [],
     verifiedReleaseYears: {},
+    verifiedDurations: {},
     animatedImdbIds: [],
+    nonFeatureImdbIds: [],
     releaseYearCheck,
   }
   const fullPages: GenrePeriod[] = []
   const checked = new Set<string>()
   const checkedAnimation = new Set<string>()
+  const active = existing.filter(movie => movie.catalogActive !== false)
 
   async function verifyReleaseYears(ids: string[]) {
     const pending = [...new Set(ids.filter((id) => imdbPattern.test(id) && !checked.has(id)))].sort()
@@ -295,7 +331,7 @@ export async function fetchCatalogSnapshot(
   async function verifyAnimation() {
     if (snapshot.failedPages.length) return
     const pending = [...new Set([
-      ...existing.map(({ imdbId }) => imdbId),
+      ...active.map(({ imdbId }) => imdbId),
       ...Object.keys(snapshot.verifiedReleaseYears),
     ])].filter(id => !checkedAnimation.has(id))
     try {
@@ -313,7 +349,7 @@ export async function fetchCatalogSnapshot(
     fullPages.push(...batch.filter((_, resultIndex) => completed[resultIndex]))
   }
   await verifyReleaseYears([
-    ...existing.filter(({ id, imdbId }) => bundledMovieImdbId(id) !== imdbId).map(({ imdbId }) => imdbId),
+    ...active.filter(({ id, imdbId }) => bundledMovieImdbId(id) !== imdbId).map(({ imdbId }) => imdbId),
     ...snapshot.bindings.map((binding) => binding?.imdb?.value ?? ''),
   ])
   await verifyAnimation()

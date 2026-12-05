@@ -10,6 +10,7 @@ test('catalog approval fingerprints structure while preserving genre display ord
   assert.equal(catalogFingerprint(saved), catalogFingerprint([...saved].reverse()))
   assert.equal(catalogFingerprint([movie]), catalogFingerprint([{ ...movie, synopsis: 'New description.' }]))
   assert.notEqual(catalogFingerprint([movie]), catalogFingerprint([{ ...movie, genres: [...movie.genres].reverse() }]))
+  assert.notEqual(catalogFingerprint([movie]), catalogFingerprint([{ ...movie, catalogActive: false }]))
 })
 
 function film(id: number, imdb: string, sitelinks: number, genre = 'Q130232'): WikidataBinding {
@@ -20,6 +21,7 @@ function film(id: number, imdb: string, sitelinks: number, genre = 'Q130232'): W
     sitelinks: { value: String(sitelinks) },
     genre: { value: `http://www.wikidata.org/entity/${genre}` },
     year: { value: '2005' },
+    duration: { value: '90' },
   }
 }
 
@@ -167,6 +169,74 @@ test('keeps eligible existing IDs and rejects existing titles with earlier relea
   assert.ok(movies.every(({ imdbId }) => !['tt12345712', 'tt12345713'].includes(imdbId)))
 })
 
+test('requires a feature runtime and rejects non-standalone source classifications', () => {
+  const { movies } = selectCatalogMovies([
+    { ...film(401, 'tt12345801', 10), duration: { value: '60' } },
+    { ...film(402, 'tt12345802', 20), duration: { value: '59' } },
+    { ...film(403, 'tt12345803', 30), duration: undefined },
+    film(404, 'tt12345804', 40),
+    { imdb: { value: 'tt12345804' }, nonFeature: { value: '1' } },
+    film(407, 'tt12345807', 60),
+    film(407, 'tt12345806', 70),
+    film(406, 'tt12345806', 80),
+    film(406, 'tt12345804', 90),
+    film(405, 'tt4661600', 50),
+  ], 2000, 2025)
+  assert.deepEqual(movies.filter(movie => movie.imdbId.startsWith('tt123458')).map(movie => movie.imdbId), ['tt12345801'])
+  assert.ok(movies.every(movie => movie.imdbId !== 'tt4661600'))
+})
+
+test('a current eligible candidate reactivates a stored ID without relying on its old runtime', () => {
+  const retired = (id: string, imdbId: string): CatalogImportMovie => ({
+    id, imdbId, title: 'Archived film', year: 2005, duration: 110, genres: ['drama'],
+    synopsis: 'Existing synopsis.', familiarity: 'known', catalogActive: false,
+  })
+  const saved = retired('reactivated-id', 'tt12345811')
+  const { movies } = selectCatalogMovies([
+    film(411, saved.imdbId, 20),
+    { ...film(412, 'tt12345812', 30), duration: { value: '59' } },
+  ], 2000, 2025, [saved, retired('still-short', 'tt12345812'), retired('still-archived', 'tt12345813')])
+
+  assert.deepEqual(movies.filter(movie => movie.imdbId.startsWith('tt1234581')).map(({ id, duration, synopsis }) =>
+    ({ id, duration, synopsis })), [{ id: saved.id, duration: 90, synopsis: saved.synopsis }])
+})
+
+test('verified runtime evidence can fill a missing active catalogue runtime', () => {
+  const saved: CatalogImportMovie = {
+    id: 'existing-runtime', imdbId: 'tt12345814', title: 'Saved film', year: 2005, duration: null, genres: ['drama'],
+    synopsis: null, familiarity: 'known',
+  }
+  const { movies } = selectCatalogMovies([
+    { imdb: { value: saved.imdbId }, year: { value: '2005' }, duration: { value: '88' } },
+  ], 2000, 2025, [saved])
+
+  assert.equal(movies.find(movie => movie.id === saved.id)?.duration, 88)
+})
+
+test('editorial feature corrections take precedence over source and stored metadata', () => {
+  const flee = 'tt8430054'
+  const historyX = 'tt0120587'
+  const breach = 'tt0401997'
+  const existing: CatalogImportMovie[] = [
+    { id: 'existing-flee', imdbId: flee, title: 'Imported title', year: 2021, duration: 45,
+      genres: ['thriller'], familiarity: 'known', synopsis: 'Old description.' },
+    { id: 'existing-history', imdbId: historyX, title: 'Imported title', year: 1985, duration: 119,
+      genres: ['drama'], familiarity: 'known', synopsis: null },
+  ]
+  const { movies } = selectCatalogMovies([
+    film(421, flee, 80),
+    { ...film(422, historyX, 100), year: { value: '1980' } },
+    film(423, breach, 80, wikidataGenres.animation),
+  ], 2000, 2025, existing, new Set([breach]))
+  const corrected = movies.find(movie => movie.imdbId === flee)
+  assert.equal(corrected?.id, 'existing-flee')
+  assert.equal(corrected?.duration, 89)
+  assert.deepEqual(corrected?.genres, ['animation', 'documentary'])
+  assert.match(corrected?.synopsis ?? '', /^Amin Afganisztánból/)
+  assert.equal(movies.find(movie => movie.imdbId === historyX)?.year, 1998)
+  assert.deepEqual(movies.find(movie => movie.imdbId === breach)?.genres, ['thriller', 'crime', 'drama'])
+})
+
 test('covers all twelve genres with a balanced mix in a 2,000-title catalog', () => {
   const allGenres = Object.entries(wikidataGenres) as [Genre, string][]
   const candidates = allGenres.flatMap(([genre, entity], genreIndex) =>
@@ -177,7 +247,7 @@ test('covers all twelve genres with a balanced mix in a 2,000-title catalog', ()
   )
   const existing = Array.from({ length: 100 }, (_, index): CatalogImportMovie => ({
     id: `saved-${index}`, imdbId: `tt${15000000 + index}`, title: `Mentett film ${index}`, year: 2005,
-    duration: null, genres: ['drama'], familiarity: 'known', synopsis: null,
+    duration: 90, genres: ['drama'], familiarity: 'known', synopsis: null,
   }))
   const { movies } = selectCatalogMovies(candidates, 2000, 2025, existing)
 
@@ -199,7 +269,7 @@ test('prefers a crossover that meets two genre floors with the final catalog slo
   const otherGenres = (Object.keys(wikidataGenres) as Genre[]).filter(genre => genre !== 'horror' && genre !== 'comedy')
   const existing = Array.from({ length: 1999 - bundled.length }, (_, index): CatalogImportMovie => ({
     id: `retained-${index}`, imdbId: `tt${77000000 + index}`, title: `Film ${index}`, year: 2001,
-    duration: null, synopsis: null, familiarity: index % 2 ? 'known' : 'hidden',
+    duration: 90, synopsis: null, familiarity: index % 2 ? 'known' : 'hidden',
     genres: [...otherGenres, ...(index < horrorGap ? ['horror' as const] : []), ...(index < comedyGap ? ['comedy' as const] : [])],
   }))
   const { movies } = selectCatalogMovies([

@@ -453,7 +453,7 @@ test('an import and metadata completion share a lock order and preserve new desc
   const { genres } = await import('../../src/catalog.js')
   const before = await readMovieCatalog(owner)
   const selected = before.filter(movie => movie.id !== 'the-matrix').map(movie => ({
-    ...movie, genres: Object.keys(genres) as (keyof typeof genres)[],
+    ...movie, duration: 100, genres: Object.keys(genres) as (keyof typeof genres)[],
     familiarity: movie.id === 'arrival' ? 'known' as const : 'hidden' as const,
   }))
   await owner.query("INSERT INTO film_app.movie_metadata_jobs (movie_id) VALUES ('the-matrix')")
@@ -469,15 +469,17 @@ test('an import and metadata completion share a lock order and preserve new desc
       AND query = 'LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE'`)).rows.length === 1)
     await worker.query("UPDATE film_app.movie_catalog SET synopsis = 'New description' WHERE id = 'arrival'")
     await worker.query('COMMIT')
-    assert.equal((await applying).removed, 1)
+    assert.equal((await applying).deactivated, 1)
     const current = await readMovieCatalog(owner)
     assert.equal(current.find(movie => movie.id === 'arrival')?.synopsis, 'New description')
+    assert.equal(current.find(movie => movie.id === 'the-matrix')?.catalogActive, false)
+    const active = current.filter(movie => movie.catalogActive)
 
     await owner.query("UPDATE film_app.movie_catalog SET synopsis = NULL WHERE id = 'arrival'")
-    await applyMovieCatalog(owner, current, current, 2, 1)
+    await applyMovieCatalog(owner, current, active, 2, 1)
     assert.equal((await readMovieCatalog(owner)).find(movie => movie.id === 'arrival')?.synopsis, null)
-    await owner.query("UPDATE film_app.movie_catalog SET title = 'Changed title' WHERE id = 'arrival'")
-    await assert.rejects(applyMovieCatalog(owner, current, current, 2, 1), /changed during the import/)
+    await owner.query("UPDATE film_app.movie_catalog SET catalog_active = false WHERE id = 'arrival'")
+    await assert.rejects(applyMovieCatalog(owner, current, active, 2, 1), /changed during the import/)
   } finally {
     await worker.query('ROLLBACK').catch(() => {})
     worker.release()

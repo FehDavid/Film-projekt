@@ -1,5 +1,6 @@
+import { catalogHybridIds, catalogNonFeatureIds, catalogOverrides } from '../../shared/catalog-editorial.js'
 import { catalogExclusions } from '../../shared/catalog-exclusions.js'
-import { firstCatalogYear, isCatalogMovieEligible, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
+import { isSelectableCatalogMovie, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
 import { bundledCatalog, genres, type Genre, type Movie } from '../../src/catalog.js'
 import { catalogMovieIds } from './movie-imdb-ids.js'
 
@@ -31,6 +32,7 @@ export interface WikidataBinding {
   label?: SparqlValue
   localizedTitle?: SparqlValue
   duration?: SparqlValue
+  nonFeature?: SparqlValue
   genre?: SparqlValue
   sitelinks?: SparqlValue
   year?: SparqlValue
@@ -40,9 +42,11 @@ export interface CatalogImportMovie extends Omit<Movie, 'duration' | 'synopsis'>
   imdbId: string
   duration: number | null
   synopsis: string | null
+  catalogActive?: boolean
+  evidenceDuration?: number | null
 }
 
-type Candidate = Omit<CatalogImportMovie, 'id' | 'familiarity' | 'synopsis'> & {
+type Candidate = Omit<CatalogImportMovie, 'familiarity'> & {
   entityId: string
   sitelinks: number
   hasLocalizedTitle: boolean
@@ -84,22 +88,28 @@ function rememberYear(years: Map<string, number>, id: string, year: number): voi
   years.set(id, Math.min(year, years.get(id) ?? year))
 }
 
-function readReleaseEvidence(bindings: WikidataBinding[], stored: readonly CatalogImportMovie[]) {
+function readSourceEvidence(bindings: WikidataBinding[], stored: readonly CatalogImportMovie[]) {
   const observedYears = new Map<string, number>()
+  const sourceDurations = new Map<string, number>()
+  const excludedIds = new Set([...Object.keys(catalogExclusions), ...catalogNonFeatureIds])
   const imdbIdsByEntity = new Map<string, Set<string>>()
   const entitiesByImdbId = new Map<string, Set<string>>()
   for (const { imdbId, year } of stored) {
-    if (Number.isSafeInteger(year)) rememberYear(observedYears, imdbId, year)
+    const correctedYear = catalogOverrides[imdbId]?.year ?? year
+    if (Number.isSafeInteger(correctedYear)) rememberYear(observedYears, imdbId, correctedYear)
   }
   for (const binding of bindings) {
     if (!binding || typeof binding !== 'object') continue
     const entityId = readText(binding.film)?.match(entityUri)?.[1]
     const imdbId = readImdbId(binding)
-    const year = integer(binding.year, 1, Number.MAX_SAFE_INTEGER)
+    const year = (imdbId ? catalogOverrides[imdbId]?.year : undefined) ?? integer(binding.year, 1, Number.MAX_SAFE_INTEGER)
+    const duration = integer(binding.duration, 1, 1440)
     if (year !== null) {
       if (entityId) rememberYear(observedYears, entityId, year)
       if (imdbId) rememberYear(observedYears, imdbId, year)
     }
+    if (imdbId && duration !== null) sourceDurations.set(imdbId, Math.max(sourceDurations.get(imdbId) ?? 0, duration))
+    if (imdbId && binding.nonFeature?.value === '1') excludedIds.add(imdbId)
     if (!entityId || !imdbId) continue
     const imdbIds = imdbIdsByEntity.get(entityId) ?? new Set<string>()
     imdbIds.add(imdbId)
@@ -110,43 +120,49 @@ function readReleaseEvidence(bindings: WikidataBinding[], stored: readonly Catal
   }
 
   const earliestYears = new Map(observedYears)
-  const excludedIds = new Set(Object.keys(catalogExclusions))
   for (const [entityId, imdbIds] of imdbIdsByEntity) {
     let year = observedYears.get(entityId) ?? Infinity
-    let excluded = false
     for (const imdbId of imdbIds) {
       year = Math.min(year, observedYears.get(imdbId) ?? Infinity)
-      excluded ||= Object.hasOwn(catalogExclusions, imdbId)
     }
-    for (const imdbId of imdbIds) {
-      if (Number.isFinite(year)) rememberYear(earliestYears, imdbId, year)
-      if (excluded) excludedIds.add(imdbId)
+    if (Number.isFinite(year)) {
+      for (const imdbId of imdbIds) rememberYear(earliestYears, imdbId, year)
     }
   }
-  return { earliestYears, excludedIds, entitiesByImdbId }
+  // Set iteration also visits newly discovered aliases.
+  for (const imdbId of excludedIds) {
+    for (const entityId of entitiesByImdbId.get(imdbId) ?? []) {
+      for (const alias of imdbIdsByEntity.get(entityId) ?? []) excludedIds.add(alias)
+    }
+  }
+  return { earliestYears, sourceDurations, excludedIds, entitiesByImdbId }
 }
 
-function readCandidate(binding: WikidataBinding, lastYear: number): Candidate | null {
+function readCandidate(binding: WikidataBinding): Candidate | null {
   if (!binding || typeof binding !== 'object') return null
   const entityId = readText(binding.film)?.match(entityUri)?.[1]
   const genreId = readText(binding.genre)?.match(entityUri)?.[1]
   const genre = genreId && genreByWikidataId.get(genreId)
   const imdbId = readImdbId(binding)
+  if (!imdbId) return null
+  const override = catalogOverrides[imdbId]
   const localizedTitle = readText(binding.localizedTitle, 'hu')?.trim()
   const label = readText(binding.label, 'hu')?.trim().replace(filmDisambiguator, '')
-  const title = localizedTitle || label
-  const year = integer(binding.year, firstCatalogYear, lastYear)
+  const title = override?.title ?? (localizedTitle || label)
+  const year = override?.year ?? integer(binding.year, 1, Number.MAX_SAFE_INTEGER)
   const sitelinks = integer(binding.sitelinks, 0, Number.MAX_SAFE_INTEGER)
-  if (!entityId || !genre || !imdbId || !title || title.includes('\0')
+  if (!entityId || !genre || !title || title.includes('\0')
     || /^Q\d+$/.test(title) || year === null || sitelinks === null) return null
   return {
     entityId,
     imdbId,
+    id: imdbId,
     title,
     year,
     sitelinks,
     genres: [genre],
     duration: integer(binding.duration, 1, 1440),
+    synopsis: override?.synopsis ?? null,
     hasLocalizedTitle: Boolean(localizedTitle),
   }
 }
@@ -158,10 +174,11 @@ function candidateOrder(first: Candidate, second: Candidate): number {
     || first.title.localeCompare(second.title, 'hu')
 }
 
-function mergeCandidates(rows: Candidate[]): Candidate[] {
+function mergeCandidates(rows: Candidate[], savedImdbIds: ReadonlyMap<string, CatalogImportMovie>): Candidate[] {
   const byImdb = new Map<string, Candidate>()
   const byEntity = new Map<string, Candidate>()
-  for (const candidate of rows.sort(candidateOrder)) {
+  for (const candidate of rows.sort((a, b) => Number(savedImdbIds.has(b.imdbId)) - Number(savedImdbIds.has(a.imdbId))
+    || candidateOrder(a, b))) {
     const sameImdb = byImdb.get(candidate.imdbId)
     if (sameImdb && sameImdb.entityId !== candidate.entityId) continue
     const existing = byEntity.get(candidate.entityId)
@@ -225,8 +242,8 @@ function fillAcrossGenres(pools: Record<Movie['familiarity'], Candidate[]>, movi
 
   function addMovie(candidate: Candidate, familiarity: Movie['familiarity']): void {
     selected.add(candidate)
-    const { imdbId, title, year, duration, genres: movieGenres } = candidate
-    const movie = { id: imdbId, imdbId, title, year, duration, genres: movieGenres, familiarity, synopsis: null }
+    const { id, imdbId, title, year, duration, genres: movieGenres, synopsis } = candidate
+    const movie = { id, imdbId, title, year, duration, genres: movieGenres, familiarity, synopsis }
     movies.push(movie)
     countMovie(movie)
   }
@@ -290,40 +307,67 @@ export function selectCatalogMovies(
     return { ...movie, imdbId }
   })
   const stored = [...existing, ...bundled]
-  const { earliestYears, excludedIds, entitiesByImdbId } = readReleaseEvidence(bindings, stored)
+  const storedByImdb = new Map([...bundled, ...existing].map(movie => [movie.imdbId, movie]))
+  const reservedIds = new Map(existing.map(movie => [movie.id, movie.imdbId]))
+  const { earliestYears, sourceDurations, excludedIds, entitiesByImdbId } = readSourceEvidence(bindings, stored)
   const movieIds = new Set<string>()
   const imdbIds = new Set<string>()
   const entityIds = new Set<string>()
   const movies: CatalogImportMovie[] = []
 
-  function isEligible(imdbId: string, year: number): boolean {
-    return isCatalogMovieEligible(year, imdbId) && year <= lastYear && !excludedIds.has(imdbId)
+  function isEligible(imdbId: string, year: number, duration: number | null): boolean {
+    return isSelectableCatalogMovie(year, imdbId, duration) && year <= lastYear && !excludedIds.has(imdbId)
   }
 
-  function tagAnimation(movieGenres: Genre[], imdbId: string): Genre[] {
-    return animatedImdbIds.has(imdbId) && !movieGenres.includes('animation') ? [...movieGenres, 'animation'] : movieGenres
+  function correctedGenres(movieGenres: Genre[], imdbId: string): Genre[] {
+    const override = catalogOverrides[imdbId]?.genres
+    if (override) return [...override]
+    return (animatedImdbIds.has(imdbId) || catalogHybridIds.has(imdbId)) && !movieGenres.includes('animation')
+      ? [...movieGenres, 'animation'] : movieGenres
   }
 
   for (const movie of stored) {
-    const { id, imdbId } = movie
-    const year = earliestYears.get(imdbId) ?? movie.year
-    const entities = [...(entitiesByImdbId.get(imdbId) ?? [])]
-    if (!isEligible(imdbId, year) || movieIds.has(id) || imdbIds.has(imdbId)) continue
+    if (movies.length >= target) break
+    if (movie.catalogActive === false) continue
+    const { imdbId } = movie
+    const saved = storedByImdb.get(imdbId)!
+    const { id } = saved
+    const override = catalogOverrides[imdbId]
+    const year = override?.year ?? earliestYears.get(imdbId) ?? movie.year
+    const duration = override?.duration ?? movie.duration ?? movie.evidenceDuration ?? sourceDurations.get(imdbId) ?? null
+    if (!isEligible(imdbId, year, duration) || movieIds.has(id) || imdbIds.has(imdbId)
+      || (reservedIds.has(id) && reservedIds.get(id) !== imdbId)) continue
     movieIds.add(id)
     imdbIds.add(imdbId)
-    for (const entity of entities) entityIds.add(entity)
-    movies.push({ ...movie, year, genres: tagAnimation(movie.genres, imdbId) })
+    for (const entity of entitiesByImdbId.get(imdbId) ?? []) entityIds.add(entity)
+    movies.push({
+      ...movie, id, year, duration, title: override?.title ?? movie.title,
+      genres: correctedGenres(movie.genres, imdbId),
+      synopsis: override?.synopsis ?? saved.synopsis ?? movie.synopsis,
+    })
   }
   const retainedCount = movies.length
 
   const candidates = mergeCandidates(bindings.flatMap((binding) => {
-    const candidate = readCandidate(binding, lastYear)
-    if (!candidate || imdbIds.has(candidate.imdbId) || movieIds.has(candidate.imdbId) || entityIds.has(candidate.entityId)) return []
-    const year = earliestYears.get(candidate.imdbId) ?? candidate.year
-    return isEligible(candidate.imdbId, year)
-      ? [{ ...candidate, year, genres: tagAnimation(candidate.genres, candidate.imdbId) }]
+    const candidate = readCandidate(binding)
+    if (!candidate || imdbIds.has(candidate.imdbId) || entityIds.has(candidate.entityId)) return []
+    const { imdbId } = candidate
+    const saved = storedByImdb.get(imdbId)
+    const id = saved?.id ?? imdbId
+    if (movieIds.has(id) || (reservedIds.has(id) && reservedIds.get(id) !== imdbId)) return []
+    const override = catalogOverrides[imdbId]
+    const year = override?.year ?? earliestYears.get(imdbId) ?? candidate.year
+    const duration = override?.duration ?? sourceDurations.get(imdbId) ?? candidate.duration
+    return isEligible(imdbId, year, duration)
+      ? [{ ...candidate, id, year, duration, synopsis: candidate.synopsis ?? saved?.synopsis ?? null }]
       : []
-  }))
+  }), storedByImdb)
+  for (const candidate of candidates) {
+    const override = catalogOverrides[candidate.imdbId]
+    candidate.year = override?.year ?? candidate.year
+    candidate.duration = override?.duration ?? candidate.duration
+    candidate.genres = correctedGenres(candidate.genres, candidate.imdbId)
+  }
 
   fillAcrossGenres(classifyCandidates(candidates), movies, target)
   return { movies, retainedCount, uniqueCandidates: candidates.length }

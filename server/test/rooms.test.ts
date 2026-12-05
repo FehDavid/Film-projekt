@@ -257,9 +257,9 @@ test('refreshes the catalog atomically while keeping frozen rounds and cached me
   const owner = new Pool({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
   const requestId = randomUUID()
   try {
-    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
-      VALUES ('refresh-old', 'tt99999001', 'Old Story', 1989, $1, 'known'),
-        ('refresh-keep', 'tt99999002', 'First Release', 1990, $1, 'known')`, [Object.keys(genres)])
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, duration, genres, familiarity)
+      VALUES ('refresh-old', 'tt99999001', 'Old Story', 1989, 94, $1, 'known'),
+        ('refresh-keep', 'tt99999002', 'First Release', 1990, 100, $1, 'known')`, [Object.keys(genres)])
     await owner.query(`INSERT INTO film_app.movie_metadata_jobs (movie_id) VALUES ('refresh-old');
       INSERT INTO film_app.movie_metadata (movie_id, imdb_id, imdb_rating) VALUES ('refresh-old', 'tt99999001', 8.2)`)
     const before = await readMovieCatalog(owner)
@@ -276,13 +276,17 @@ test('refreshes the catalog atomically while keeping frozen rounds and cached me
     assert.deepEqual(await readMovieCatalog(owner), before)
     await applyMovieCatalog(owner, before, [keep, replacement], 2, 2)
     const after = await readMovieCatalog(owner)
-    assert.deepEqual(after, [keep, replacement])
+    assert.deepEqual(after, [keep, replacement, { ...old, catalogActive: false }])
+    const restored = { ...old, year: 1991, catalogActive: true, familiarity: 'hidden' as const }
+    await assert.rejects(applyMovieCatalog(owner, after, [keep, { ...restored, id: 'refresh-changed' }], 2, 2), /existing movie ID/)
+    await applyMovieCatalog(owner, after, [keep, restored], 2, 2)
+    assert.deepEqual(await readMovieCatalog(owner), [keep, { ...replacement, catalogActive: false }, restored])
     await owner.query("UPDATE film_app.movie_catalog SET synopsis = 'Kézzel javított leírás.' WHERE id = $1", [keep.id])
     await applyMovieCatalog(owner, await readMovieCatalog(owner), [keep, replacement], 2, 2)
     assert.equal((await readMovieCatalog(owner)).find(movie => movie.id === keep.id)?.synopsis, 'Kézzel javított leírás.')
     assert.deepEqual((await owner.query('SELECT selection FROM film_app.solo_movie_rounds WHERE request_id = $1', [requestId])).rows[0].selection, frozen)
     assert.equal((await owner.query("SELECT imdb_rating FROM film_app.movie_metadata WHERE movie_id = 'refresh-old'")).rowCount, 1)
-    assert.equal((await owner.query("SELECT * FROM film_app.movie_metadata_jobs WHERE movie_id = 'refresh-old'")).rowCount, 0)
+    assert.equal((await owner.query("SELECT * FROM film_app.movie_metadata_jobs WHERE movie_id = 'refresh-old'")).rowCount, 1)
   } finally {
     await owner.query('DELETE FROM film_app.solo_movie_rounds WHERE request_id = $1', [requestId])
     await owner.query("DELETE FROM film_app.movie_metadata WHERE movie_id = 'refresh-old'; DELETE FROM film_app.movie_catalog WHERE id LIKE 'refresh-%'")
@@ -300,20 +304,29 @@ test('starts a solo round from the database catalog and reuses the list on retry
   const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
   await owner.connect()
   try {
-    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity, synopsis)
-      SELECT 'catalog-test-' || n, 'tt900000' || n, 'Tesztfilm ' || n, 2020,
-        ARRAY['crime','scifi','romance']::text[], 'known', 'Leírás: Tesztfilm ' || n FROM generate_series(1,10) AS n`)
-    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
-      VALUES ('refresh-old', 'tt99999001', 'Old Story', 1989, ARRAY['crime','scifi','romance'], 'known'),
-        ('refresh-banned', 'tt1273235', 'Szerb film', 2010, ARRAY['crime','scifi','romance'], 'known')`)
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, duration, genres, familiarity, synopsis)
+      SELECT 'catalog-test-' || n, 'tt900000' || n, 'Tesztfilm ' || n, 2020, CASE WHEN n = 1 THEN 60 ELSE 100 END,
+        ARRAY['crime','scifi']::text[], 'known', 'Leírás: Tesztfilm ' || n FROM generate_series(1,10) AS n`)
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, duration, genres, familiarity)
+      VALUES ('refresh-old', 'tt99999001', 'Old Story', 1989, 100, ARRAY['crime','scifi','romance'], 'known'),
+        ('refresh-banned', 'tt1273235', 'Szerb film', 2010, 100, ARRAY['crime','scifi','romance'], 'known'),
+        ('catalog-test-short', 'tt9000059', 'Short', 2020, 59, ARRAY['crime','scifi','romance'], 'known'),
+        ('catalog-test-unknown', 'tt9000099', 'Unknown Runtime', 2020, NULL, ARRAY['crime','scifi','romance'], 'known'),
+        ('catalog-test-special', 'tt0420737', 'Special', 2004, 90, ARRAY['crime','scifi','romance'], 'known')`)
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, duration, genres, familiarity, catalog_active)
+      VALUES ('catalog-test-archived', 'tt9000100', 'Archived', 2020, 100, ARRAY['crime','scifi','romance'], 'known', false)`)
     const responses = await Promise.all([start({ requestId, preference }), start({ requestId, preference })])
     assert(responses.every(response => response.ok))
     const [first, repeated] = await Promise.all(responses.map(response => response.json()))
     assert.deepEqual(first, repeated)
     assert.equal(first.movies.length, 10)
     assert.equal(new Set(first.movies.map((movie: { id: string }) => movie.id)).size, 10)
-    assert(first.movies.every((movie: { id: string; duration: number | null }) => movie.id.startsWith('catalog-test-') && movie.duration === null))
+    assert.deepEqual(new Set(first.movies.map((movie: { id: string }) => movie.id)),
+      new Set(Array.from({ length: 10 }, (_, index) => `catalog-test-${index + 1}`)))
+    assert.equal(first.movies.find((movie: { id: string }) => movie.id === 'catalog-test-1').duration, 60)
     assert(first.movies.every((movie: { title: string; synopsis: string }) => movie.synopsis === `Leírás: ${movie.title}`))
+    await owner.query(`UPDATE film_app.movie_catalog SET catalog_active = false WHERE id = 'catalog-test-1'`)
+    assert.deepEqual(await (await start({ requestId, preference })).json(), first)
   } finally {
     await owner.query(`DELETE FROM film_app.movie_catalog WHERE id LIKE 'catalog-test-%' OR id LIKE 'refresh-%'`).catch(() => {})
     await owner.end()
@@ -324,8 +337,8 @@ test('uses the bundled fallback when the database has too few titles outside ani
   const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
   await owner.connect()
   try {
-    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
-      SELECT 'animation-test-' || n, 'tt990001' || n, 'Film ' || n, 2020,
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, duration, genres, familiarity)
+      SELECT 'animation-test-' || n, 'tt990001' || n, 'Film ' || n, 2020, 100,
         ARRAY['adventure','animation']::text[], 'known' FROM generate_series(1,10) AS n`)
     const response = await fetch(`${baseUrl}/api/movies/solo-rounds`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -334,9 +347,28 @@ test('uses the bundled fallback when the database has too few titles outside ani
     assert.equal(response.status, 200)
     const { movies } = await response.json()
     assert.equal(movies.length, 10)
-    assert(movies.every((movie: { genres: string[] }) => !movie.genres.includes('animation')))
+    assert(movies.every((movie: { id: string }) => !movie.id.startsWith('animation-test-')))
   } finally {
     await owner.query("DELETE FROM film_app.movie_catalog WHERE id LIKE 'animation-test-%'")
+    await owner.end()
+  }
+})
+
+test('fresh group rounds exclude an archived IMDb identity from the bundled fallback', async () => {
+  const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
+  await owner.connect()
+  try {
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, duration, genres, familiarity, catalog_active)
+      VALUES ('archived-lotr', 'tt0120737', 'The Fellowship of the Ring', 2001, 178, ARRAY['action','adventure','fantasy'], 'known', false)`)
+    const { host, guests: [guest], path, roundId } = await prepareRound(1)
+    const preference = { genres: ['action', 'adventure', 'fantasy'], familiarity: 'known', roundId }
+    await room('PUT', `${path}/preferences`, host, preference)
+    const round = (await room('PUT', `${path}/preferences`, guest.token, preference)).round!
+    assert.equal(round.movies.length, 10)
+    assert(round.movies.every(movie => movie.duration !== null && movie.duration >= 60))
+    assert(!round.movies.some(movie => movie.id === 'archived-lotr' || movie.id === 'the-lord-of-the-rings'))
+  } finally {
+    await owner.query("DELETE FROM film_app.movie_catalog WHERE id = 'archived-lotr'")
     await owner.end()
   }
 })
@@ -963,8 +995,8 @@ test('queues only the frozen films after the last preference and lets voting beg
   const hold = new Promise<void>(resolve => { release = resolve })
   let enrichingApp: INestApplication | undefined
   try {
-    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
-      SELECT 'enrichment-test-' || n, 'tt910000' || n, 'Tesztfilm ' || n, 2024,
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, duration, genres, familiarity)
+      SELECT 'enrichment-test-' || n, 'tt910000' || n, 'Tesztfilm ' || n, 2024, 100,
         CASE WHEN n <= 10 THEN ARRAY['crime','scifi','romance'] ELSE ARRAY['comedy'] END,
         'known' FROM generate_series(1,15) AS n`)
     await owner.query(`INSERT INTO film_app.movie_metadata (movie_id, imdb_id, poster_url, imdb_rating)

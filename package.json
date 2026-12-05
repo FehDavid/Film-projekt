@@ -15,6 +15,7 @@
     "start:server": "node --env-file-if-exists=server/.env dist-server/server/src/main.js",
     "db:migrate": "node server/scripts/migrate.mjs",
     "movies:catalog:import": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/import-movie-catalog.ts",
+    "movies:catalog:repair": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/repair-movie-catalog.ts",
     "movies:synopsis:report": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/report-movie-synopses.ts",
     "movies:synopsis:recover": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/recover-movie-synopses.ts",
     "movies:catalog:audit": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/report-movie-catalog-quality.ts",
