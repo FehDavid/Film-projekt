@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +18,7 @@ let cluster: EmbeddedPostgres | undefined
 let workingDir: string | undefined
 let owner: Pool
 let runtime: Pool
+let runtimeUrl: string
 let app: INestApplication | undefined
 let baseUrl: string
 
@@ -27,7 +28,7 @@ before(async () => {
   workingDir = await mkdtemp(join(tmpdir(), 'film-metadata-'))
   const password = randomBytes(32).toString('hex')
   const ownerUrl = `postgresql://postgres:${password}@127.0.0.1:${port}/postgres`
-  const runtimeUrl = `postgresql://film_app_runtime:${randomBytes(32).toString('hex')}@127.0.0.1:${port}/postgres`
+  runtimeUrl = `postgresql://film_app_runtime:${randomBytes(32).toString('hex')}@127.0.0.1:${port}/postgres`
   cluster = new EmbeddedPostgres({
     databaseDir: join(workingDir, 'data'),
     port,
@@ -115,6 +116,122 @@ test('prefills the catalog while prioritizing round titles and collecting synops
   } finally {
     await store.onModuleDestroy()
   }
+})
+
+test('previews exact active metadata gaps and applies only fields still missing', async () => {
+  const { previewMissingMovieMetadata, applyMissingMovieMetadata } = await import('../src/movie-metadata-fill.js')
+  await owner.query(`INSERT INTO film_app.movie_metadata (movie_id, imdb_id, imdb_rating)
+    VALUES ('arrival', 'tt2543164', 7.9);
+    INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity, catalog_active)
+    VALUES ('archived-fixture', 'tt1000000', 'Archived fixture', 1990, ARRAY['drama'], 'known', false)`)
+  try {
+    const preview = await previewMissingMovieMetadata(runtime, ['tt2543164', 'tt1375666', 'tt1000000', 'tt0133093'], apiKey,
+      async input => {
+        const imdb = new URL(String(input)).searchParams.get('imdb')
+        assert.notEqual(imdb, 'tt1000000')
+        if (imdb === 'tt1375666') return Response.json({ ids: { imdb }, type: 'series', ratings: { imdb: { rating: 7.1 } } })
+        if (imdb === 'tt0133093') return Response.json({ ids: { imdb }, type: 'movie', poster: 'invalid' })
+        return Response.json({ ids: { imdb }, type: 'movie', poster: 'https://image.tmdb.org/t/p/original/arrival.jpg',
+          ratings: { imdb: { rating: 9.1 } }, plot: 'Unneeded source text.' })
+      })
+    assert.deepEqual(preview.entries.map(({ imdbId, outcome, proposed, invalidFields }) => ({ imdbId, outcome, proposed, invalidFields })), [
+      { imdbId: 'tt2543164', outcome: 'available', proposed: { posterUrl: 'https://image.tmdb.org/t/p/w500/arrival.jpg', imdbRating: null },
+        invalidFields: [] },
+      { imdbId: 'tt1375666', outcome: 'invalid-title', proposed: null, invalidFields: [] },
+      { imdbId: 'tt1000000', outcome: 'inactive-or-missing', proposed: null, invalidFields: [] },
+      { imdbId: 'tt0133093', outcome: 'no-values', proposed: null, invalidFields: ['poster'] },
+    ])
+    assert.deepEqual(await requestMetadata(), { arrival: { posterUrl: null, imdbRating: 7.9 } })
+    const { rows: [{ count: booked }] } = await owner.query('SELECT count(*)::int AS count FROM film_app.reeldb_requests')
+    assert.equal(booked, 3)
+
+    await assert.rejects(applyMissingMovieMetadata(owner, preview, async () => {
+      throw new Error('test backup failure')
+    }), /test backup failure/)
+    assert.deepEqual(await requestMetadata(), { arrival: { posterUrl: null, imdbRating: 7.9 } })
+
+    const { written } = await applyMissingMovieMetadata(owner, preview, async rows => {
+      assert.equal(rows.length, 1)
+      const { updatedAt, ...record } = rows[0]
+      assert.ok(updatedAt instanceof Date)
+      assert.deepEqual(record, { movieId: 'arrival', imdbId: 'tt2543164',
+        previous: { posterUrl: null, imdbRating: 7.9 } })
+    })
+    assert.equal(written, 1)
+    assert.deepEqual(await requestMetadata(), {
+      arrival: { posterUrl: 'https://image.tmdb.org/t/p/w500/arrival.jpg', imdbRating: 7.9 },
+    })
+    await owner.query(`UPDATE film_app.movie_metadata SET poster_url = 'https://image.reeldb.io/tt2543164.jpg' WHERE movie_id = 'arrival'`)
+    assert.equal((await applyMissingMovieMetadata(owner, preview, async () => {})).written, 0)
+    assert.deepEqual(await requestMetadata(), { arrival: { posterUrl: 'https://image.reeldb.io/tt2543164.jpg', imdbRating: 7.9 } })
+  } finally {
+    await owner.query("DELETE FROM film_app.movie_catalog WHERE id = 'archived-fixture'")
+  }
+})
+
+test('targeted metadata preview applies the shared ReelDB cooldown before the next request', async () => {
+  const { previewMissingMovieMetadata } = await import('../src/movie-metadata-fill.js')
+  const preview = await previewMissingMovieMetadata(runtime, ['tt2543164', 'tt1375666'], apiKey,
+    async () => new Response(null, { status: 429, headers: { 'Retry-After': '60' } }))
+  assert.deepEqual(preview.entries.map(({ outcome }) => outcome), ['request-error', 'quota-blocked'])
+  assert.equal(preview.entries[0].httpStatus, 429)
+  assert.ok(preview.entries[1].waitMs! > 0 && preview.entries[1].waitMs! <= 60_000)
+  const { rows: [{ count }] } = await owner.query('SELECT count(*)::int AS count FROM film_app.reeldb_requests')
+  assert.equal(count, 1)
+})
+
+test('metadata approval rejects a stale catalog identity and a malformed poster', async () => {
+  const { previewMissingMovieMetadata, applyMissingMovieMetadata } = await import('../src/movie-metadata-fill.js')
+  const preview = await previewMissingMovieMetadata(runtime, ['tt2543164'], apiKey, async () =>
+    Response.json({ ids: { imdb: 'tt2543164' }, type: 'movie', poster: 'https://image.reeldb.io/tt2543164.jpg' }))
+  const invalid = structuredClone(preview)
+  invalid.entries[0].proposed!.posterUrl = 'https://image.reeldb.io/tt9999999.jpg'
+  await assert.rejects(applyMissingMovieMetadata(owner, invalid, async () => {}), /Invalid metadata preview/)
+  await owner.query("UPDATE film_app.movie_catalog SET catalog_active = false WHERE id = 'arrival'")
+  try {
+    await assert.rejects(applyMissingMovieMetadata(owner, preview, async () => {}), /Catalog identity changed/)
+    assert.deepEqual(await requestMetadata(), {})
+  } finally {
+    await owner.query("UPDATE film_app.movie_catalog SET catalog_active = true WHERE id = 'arrival'")
+  }
+})
+
+test('previews the stored rating precision and rejects an unrounded approval', async () => {
+  const { previewMissingMovieMetadata, applyMissingMovieMetadata } = await import('../src/movie-metadata-fill.js')
+  const preview = await previewMissingMovieMetadata(runtime, ['tt2543164'], apiKey, async () =>
+    Response.json({ ids: { imdb: 'tt2543164' }, type: 'movie', ratings: { imdb: { rating: 1.15 } } }))
+  const unrounded = structuredClone(preview)
+  unrounded.entries[0].proposed!.imdbRating = 1.15
+  await assert.rejects(applyMissingMovieMetadata(owner, unrounded, async () => {}), /Invalid metadata preview/)
+  assert.equal(preview.entries[0].proposed?.imdbRating, 1.2)
+  assert.equal((await applyMissingMovieMetadata(owner, preview, async () => {})).written, 1)
+  assert.deepEqual(await requestMetadata(), { arrival: { posterUrl: null, imdbRating: 1.2 } })
+})
+
+test('metadata CLI validates its output before spending quota and removes a failed empty preview', async () => {
+  const existing = join(workingDir!, 'existing-metadata.json')
+  const failed = join(workingDir!, 'failed-metadata.json')
+  await writeFile(existing, 'original')
+  const mockFetch = `data:text/javascript,${encodeURIComponent("globalThis.fetch = async () => new Response(null, { status: 404 })")}`
+  const run = (output: string, imdb: string) => spawnSync(process.execPath, [
+    '--import', 'tsx', '--import', mockFetch, 'server/scripts/fill-movie-metadata.ts', '--dry-run', '--output', output, '--imdb', imdb,
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, DATABASE_URL: runtimeUrl, DATABASE_SSL_CA: '', REELDB_API_KEY: apiKey, TSX_TSCONFIG_PATH: 'server/tsconfig.json' },
+  })
+
+  const result = run(existing, 'tt2543164')
+  assert.equal(result.status, 1, result.stderr)
+  assert.equal(await readFile(existing, 'utf8'), 'original')
+  const unwritable = run(join(workingDir!, 'missing-output-directory', 'metadata.json'), 'tt2543164')
+  assert.equal(unwritable.status, 1, unwritable.stderr)
+  const { rows: [{ count }] } = await owner.query('SELECT count(*)::int AS count FROM film_app.reeldb_requests')
+  assert.equal(count, 0)
+
+  const invalid = run(failed, 'invalid-id')
+  assert.equal(invalid.status, 1, invalid.stderr)
+  assert.match(invalid.stderr, /unique IMDb title IDs/)
+  await assert.rejects(stat(failed), { code: 'ENOENT' })
 })
 
 test('a round-only worker serves cached background titles and processes only round jobs', async () => {

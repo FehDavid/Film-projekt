@@ -5,6 +5,7 @@ import type { Pool, PoolClient } from 'pg'
 import type { MovieMetadata, MovieMetadataById } from '../../shared/movie-metadata.js'
 import { saveCatalogEvidence } from './movie-catalog-quality.js'
 import { requestReelDbMetadata, writeMovieMetadata } from './movie-metadata-sync.js'
+import { applyReelDbCooldown, reserveReelDbRequest } from './reeldb-quota.js'
 
 const cacheTtl = "interval '30 days'"
 const maxAttempts = 3
@@ -50,12 +51,6 @@ function movieIdsFromQuery(value: unknown): string[] {
     throw new BadRequestException('Invalid movie IDs.')
   }
   return ids
-}
-
-function retryAfterMs(header: string | null | undefined): number {
-  if (!header) return 60_000
-  const delay = /^\d+$/.test(header) ? Number(header) * 1_000 : Date.parse(header) - Date.now()
-  return Number.isFinite(delay) ? Math.max(0, Math.min(delay, Number.MAX_SAFE_INTEGER / 10)) : 60_000
 }
 
 export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
@@ -193,23 +188,13 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
         return { waitMs: 0 }
       }
 
-      await db.query("DELETE FROM film_app.reeldb_requests WHERE requested_at <= now() - interval '24 hours'")
-      const { rows: [gate] } = await db.query<{ wait_ms: number }>(`SELECT GREATEST(0, ceil(extract(epoch FROM (
-          GREATEST(
-            cooldown_until,
-            (SELECT requested_at + interval '1 minute' FROM film_app.reeldb_requests
-              WHERE requested_at > now() - interval '1 minute' ORDER BY requested_at DESC LIMIT 1 OFFSET $1),
-            (SELECT requested_at + interval '24 hours' FROM film_app.reeldb_requests
-              ORDER BY requested_at DESC LIMIT 1 OFFSET $2)
-          ) - clock_timestamp())) * 1000))::float8 AS wait_ms
-        FROM film_app.reeldb_request_gate WHERE singleton`, movie.round_priority ? [49, 999] : [39, 899])
-      if (gate.wait_ms > 0) return { waitMs: gate.wait_ms }
+      const waitMs = await reserveReelDbRequest(db, movie.round_priority)
+      if (waitMs > 0) return { waitMs }
 
       const token = randomUUID()
       await db.query(`UPDATE film_app.movie_metadata_jobs
         SET lease_token = $2, leased_until = clock_timestamp() + interval '30 seconds' WHERE movie_id = $1`,
       [movie.movie_id, token])
-      await db.query('INSERT INTO film_app.reeldb_requests (requested_at) VALUES (clock_timestamp())')
       return { movie, token }
     })
   }
@@ -243,14 +228,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
         if (values) return
       }
 
-      let cooldown = 0
-      if (result.kind === 'request-error' && result.status === 429) cooldown = retryAfterMs(result.retryAfter)
-      if (status === 401 || status === 403) cooldown = 300_000
-      if (cooldown > 0) {
-        await db.query(`UPDATE film_app.reeldb_request_gate SET cooldown_until =
-          GREATEST(cooldown_until, clock_timestamp() + $1::double precision * interval '1 millisecond') WHERE singleton`,
-        [cooldown])
-      }
+      const cooldown = await applyReelDbCooldown(db, result)
       const exhausted = attempts + 1 >= maxAttempts
       const delay = exhausted ? dayMs : 10_000 * (attempts + 1)
       const updated = await db.query(`UPDATE film_app.movie_metadata_jobs SET attempts = attempts + 1,

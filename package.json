@@ -19,6 +19,7 @@
     "movies:synopsis:report": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/report-movie-synopses.ts",
     "movies:synopsis:recover": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/recover-movie-synopses.ts",
     "movies:catalog:audit": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/report-movie-catalog-quality.ts",
+    "movies:metadata:fill": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/fill-movie-metadata.ts",
     "test:catalog": "tsx --tsconfig server/tsconfig.json --test server/test/movie-catalog-import.test.ts server/test/movie-catalog-wikidata.test.ts",
     "test:rooms": "tsx --tsconfig server/tsconfig.json --test --test-concurrency=1 server/test/rooms.test.ts server/test/room-lifecycle.test.ts",
     "test:security": "tsx --tsconfig server/tsconfig.json --test server/test/production-http.test.ts server/test/room-api.test.ts server/test/room-rate-limits.test.ts server/test/room-security.test.ts server/test/room-socket-auth.test.ts server/test/frontend-session.test.ts server/test/room-updates.test.ts",

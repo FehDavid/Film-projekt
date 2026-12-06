@@ -1,7 +1,7 @@
 import type { Pool } from 'pg'
 import { readCatalogEvidence, type CatalogEvidence } from './movie-catalog-quality.js'
 
-type FieldFailure = 'poster' | 'rating'
+export type FieldFailure = 'poster' | 'rating'
 
 interface MetadataValues {
   posterUrl: string | null
@@ -31,11 +31,19 @@ function requestTitle(fetcher: typeof fetch, imdbId: string, apiKey: string, shu
   })
 }
 
-function readPosterUrl(poster: unknown, imdbId: string): string | null {
+export function isReelDbImdbId(imdbId: unknown): imdbId is string {
+  return typeof imdbId === 'string' && /^tt[0-9]{7,62}$/.test(imdbId)
+}
+
+export function readReelDbPosterUrl(poster: unknown, imdbId: string): string | null {
   if (poster === `https://image.reeldb.io/${imdbId}.jpg`) return poster
   if (typeof poster !== 'string' || poster !== poster.trim()) return null
   const match = tmdbPoster.exec(poster)
   return match ? `https://image.tmdb.org/t/p/w500/${match[1]}` : null
+}
+
+export function isImdbRating(rating: unknown): rating is number {
+  return typeof rating === 'number' && Number.isFinite(rating) && rating >= 1 && rating <= 10
 }
 
 // A missing rating is null. A malformed rating is undefined.
@@ -46,7 +54,7 @@ function readImdbRating(ratings: unknown): number | null | undefined {
   if (!isRecord(ratings.imdb)) return undefined
   const { rating } = ratings.imdb
   if (rating == null) return null
-  return typeof rating === 'number' && Number.isFinite(rating) && rating >= 1 && rating <= 10 ? rating : undefined
+  return isImdbRating(rating) ? rating : undefined
 }
 
 function readSynopsisSource(value: unknown): string | null {
@@ -62,7 +70,7 @@ export async function requestReelDbMetadata(
   fetcher: typeof fetch,
   shutdown?: AbortSignal,
 ): Promise<ReelDbResult> {
-  if (!/^tt[0-9]{7,62}$/.test(imdbId)) return { kind: 'invalid-title' }
+  if (!isReelDbImdbId(imdbId)) return { kind: 'invalid-title' }
   let data: unknown
   try {
     const response = await requestTitle(fetcher, imdbId, apiKey, shutdown)
@@ -78,7 +86,7 @@ export async function requestReelDbMetadata(
     return { kind: 'invalid-title' }
   }
 
-  const posterUrl = readPosterUrl(data.poster, imdbId)
+  const posterUrl = readReelDbPosterUrl(data.poster, imdbId)
   const rating = readImdbRating(data.ratings)
   const invalidFields: FieldFailure[] = []
   if (posterUrl === null && data.poster != null) invalidFields.push('poster')

@@ -46,6 +46,10 @@ export interface CatalogImportMovie extends Omit<Movie, 'duration' | 'synopsis'>
   evidenceDuration?: number | null
 }
 
+export interface CatalogSelectionOptions {
+  addOnly?: boolean
+}
+
 type Candidate = Omit<CatalogImportMovie, 'familiarity'> & {
   entityId: string
   sitelinks: number
@@ -88,15 +92,18 @@ function rememberYear(years: Map<string, number>, id: string, year: number): voi
   years.set(id, Math.min(year, years.get(id) ?? year))
 }
 
-function readSourceEvidence(bindings: WikidataBinding[], stored: readonly CatalogImportMovie[]) {
+function readSourceEvidence(bindings: WikidataBinding[], stored: readonly CatalogImportMovie[], addOnly: boolean) {
   const observedYears = new Map<string, number>()
   const sourceDurations = new Map<string, number>()
   const excludedIds = new Set([...Object.keys(catalogExclusions), ...catalogNonFeatureIds])
+  const nonFeatureIds = new Set<string>()
+  const archivedAliases = new Set<string>()
   const imdbIdsByEntity = new Map<string, Set<string>>()
   const entitiesByImdbId = new Map<string, Set<string>>()
-  for (const { imdbId, year } of stored) {
+  for (const { imdbId, year, catalogActive } of stored) {
     const correctedYear = catalogOverrides[imdbId]?.year ?? year
     if (Number.isSafeInteger(correctedYear)) rememberYear(observedYears, imdbId, correctedYear)
+    if (addOnly && catalogActive === false) archivedAliases.add(imdbId)
   }
   for (const binding of bindings) {
     if (!binding || typeof binding !== 'object') continue
@@ -109,7 +116,9 @@ function readSourceEvidence(bindings: WikidataBinding[], stored: readonly Catalo
       if (imdbId) rememberYear(observedYears, imdbId, year)
     }
     if (imdbId && duration !== null) sourceDurations.set(imdbId, Math.max(sourceDurations.get(imdbId) ?? 0, duration))
-    if (imdbId && binding.nonFeature?.value === '1') excludedIds.add(imdbId)
+    if (imdbId && binding.nonFeature?.value === '1' && !catalogOverrides[imdbId]?.standaloneFeature) {
+      nonFeatureIds.add(imdbId)
+    }
     if (!entityId || !imdbId) continue
     const imdbIds = imdbIdsByEntity.get(entityId) ?? new Set<string>()
     imdbIds.add(imdbId)
@@ -130,12 +139,17 @@ function readSourceEvidence(bindings: WikidataBinding[], stored: readonly Catalo
     }
   }
   // Set iteration also visits newly discovered aliases.
-  for (const imdbId of excludedIds) {
-    for (const entityId of entitiesByImdbId.get(imdbId) ?? []) {
-      for (const alias of imdbIdsByEntity.get(entityId) ?? []) excludedIds.add(alias)
+  for (const ids of [excludedIds, nonFeatureIds, archivedAliases]) {
+    for (const imdbId of ids) {
+      for (const entityId of entitiesByImdbId.get(imdbId) ?? []) {
+        for (const alias of imdbIdsByEntity.get(entityId) ?? []) ids.add(alias)
+      }
     }
   }
-  return { earliestYears, sourceDurations, excludedIds, entitiesByImdbId }
+  for (const imdbId of nonFeatureIds) {
+    if (!catalogOverrides[imdbId]?.standaloneFeature) excludedIds.add(imdbId)
+  }
+  return { earliestYears, sourceDurations, excludedIds, entitiesByImdbId, archivedAliases }
 }
 
 function readCandidate(binding: WikidataBinding): Candidate | null {
@@ -299,6 +313,7 @@ export function selectCatalogMovies(
   lastYear = new Date().getUTCFullYear(),
   existing: readonly CatalogImportMovie[] = [],
   animatedImdbIds: ReadonlySet<string> = new Set(),
+  { addOnly = false }: CatalogSelectionOptions = {},
 ) {
   const imdbById = new Map(catalogMovieIds(bundledCatalog))
   const bundled = bundledCatalog.map((movie): CatalogImportMovie => {
@@ -309,7 +324,7 @@ export function selectCatalogMovies(
   const stored = [...existing, ...bundled]
   const storedByImdb = new Map([...bundled, ...existing].map(movie => [movie.imdbId, movie]))
   const reservedIds = new Map(existing.map(movie => [movie.id, movie.imdbId]))
-  const { earliestYears, sourceDurations, excludedIds, entitiesByImdbId } = readSourceEvidence(bindings, stored)
+  const { earliestYears, sourceDurations, excludedIds, entitiesByImdbId, archivedAliases } = readSourceEvidence(bindings, stored, addOnly)
   const movieIds = new Set<string>()
   const imdbIds = new Set<string>()
   const entityIds = new Set<string>()
@@ -326,7 +341,7 @@ export function selectCatalogMovies(
       ? [...movieGenres, 'animation'] : movieGenres
   }
 
-  for (const movie of stored) {
+  for (const movie of addOnly ? existing : stored) {
     if (movies.length >= target) break
     if (movie.catalogActive === false) continue
     const { imdbId } = movie
@@ -350,7 +365,7 @@ export function selectCatalogMovies(
 
   const candidates = mergeCandidates(bindings.flatMap((binding) => {
     const candidate = readCandidate(binding)
-    if (!candidate || imdbIds.has(candidate.imdbId) || entityIds.has(candidate.entityId)) return []
+    if (!candidate || imdbIds.has(candidate.imdbId) || entityIds.has(candidate.entityId) || archivedAliases.has(candidate.imdbId)) return []
     const { imdbId } = candidate
     const saved = storedByImdb.get(imdbId)
     const id = saved?.id ?? imdbId

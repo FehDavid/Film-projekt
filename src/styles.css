@@ -15,7 +15,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-body { margin: 0; }
+body { margin: 0; background-color: var(--background); }
 button, input { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
@@ -54,6 +54,7 @@ button svg { flex: none; }
 }
 
 .help-link:hover { color: var(--text); text-decoration-color: currentColor; }
+.site-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 1.15rem; }
 
 .home {
   position: relative;
@@ -163,6 +164,9 @@ dialog::backdrop { background: color-mix(in srgb, var(--background) 78%, transpa
 dialog ol { padding-left: 1.4rem; line-height: 1.6; }
 dialog li + li { margin-top: .6rem; }
 dialog p { margin-bottom: 0; line-height: 1.5; }
+.information-copy p { margin-top: .75rem; overflow-wrap: anywhere; font-size: .875rem; }
+.information-copy a { color: inherit; }
+.information-copy img { display: block; height: auto; margin-block-start: .75rem; }
 
 @media (max-width: 45rem) {
   .site-width { width: calc(100% - 2rem); }

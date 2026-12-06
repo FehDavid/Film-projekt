@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { catalog, roundSize, selectMovies, type Genre, type Movie } from '../../src/catalog.js'
-import { selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type WikidataBinding } from '../src/movie-catalog-import.js'
+import { catalogCoverage, selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type WikidataBinding } from '../src/movie-catalog-import.js'
 
 test('catalog approval fingerprints structure while preserving genre display order', async () => {
   const { catalogFingerprint } = await import('../src/movie-catalog-refresh.js')
@@ -199,6 +199,107 @@ test('a current eligible candidate reactivates a stored ID without relying on it
 
   assert.deepEqual(movies.filter(movie => movie.imdbId.startsWith('tt1234581')).map(({ id, duration, synopsis }) =>
     ({ id, duration, synopsis })), [{ id: saved.id, duration: 90, synopsis: saved.synopsis }])
+})
+
+test('add-only selection keeps the existing scope and omits archived candidates and their aliases', () => {
+  const active = { ...selectCatalogMovies([], 1).movies[0], id: 'existing-id', imdbId: 'tt12345911' }
+  const archived = { ...active, id: 'old-id', imdbId: 'tt12345912', catalogActive: false }
+  const { movies } = selectCatalogMovies([
+    film(501, archived.imdbId, 100),
+    film(501, 'tt12345913', 90),
+    film(502, 'tt12345914', 50),
+  ], 2, 2025, [active, archived], new Set(), { addOnly: true })
+
+  assert.deepEqual(movies.map(({ id }) => id), [active.id, 'tt12345914'])
+})
+
+test('add-only selection omits transitive archived aliases while retaining active IMDb IDs', () => {
+  const active = { ...selectCatalogMovies([], 1).movies[0], id: 'existing-id', imdbId: 'tt12345915' }
+  const archived = { ...active, id: 'old-id', imdbId: 'tt12345916', catalogActive: false }
+  const bridge = 'tt12345917'
+  const linked = 'tt12345918'
+  const unrelated = 'tt12345919'
+  const { movies } = selectCatalogMovies([
+    film(504, archived.imdbId, 100),
+    film(504, bridge, 90),
+    film(505, bridge, 95),
+    film(505, linked, 85),
+    film(506, archived.imdbId, 80),
+    film(506, active.imdbId, 80),
+    film(507, unrelated, 50),
+  ], 3, 2025, [active, archived], new Set(), { addOnly: true })
+
+  assert.deepEqual(movies.map(({ imdbId }) => imdbId), [active.imdbId, unrelated])
+})
+
+test('add-only review verifies membership and previews exact added and revised movie data', async () => {
+  const { catalogChanges, validateCatalogAddition, validateMovieCatalog } = await import('../src/movie-catalog-refresh.js')
+  const allGenres = Object.keys(wikidataGenres) as Genre[]
+  const existing = selectCatalogMovies([], 1).movies[0]
+  const active = { ...existing, genres: allGenres, familiarity: 'known' as const }
+  const archived = { ...active, id: 'old-id', imdbId: 'tt12345922', catalogActive: false }
+  const next = { ...active, id: 'tt12345923', imdbId: 'tt12345923', duration: 87, familiarity: 'hidden' as const }
+  const revised = { ...active, duration: 105 }
+  const before = [active, archived]
+
+  validateCatalogAddition(before, [revised, next], 1)
+  validateMovieCatalog([revised, next], 2, 1)
+  assert.throws(() => validateMovieCatalog([revised, { ...next, genres: ['drama'] }], 2, 1), /Insufficient coverage/)
+  assert.throws(() => validateCatalogAddition(before, [next], 1), /deactivat/i)
+  assert.throws(() => validateCatalogAddition(before, [active, { ...archived, catalogActive: true }], 1), /reactivat/i)
+  assert.throws(() => validateCatalogAddition(before, [{ ...revised, id: 'other-id' }, next], 1), /existing movie ID/i)
+  const { synopsis: _synopsis, ...activeFields } = active
+  assert.deepEqual(catalogChanges(before, [revised, next]), {
+    added: [next], reactivated: [], deactivated: [], updated: [{ before: activeFields, after: { ...activeFields, duration: 105 } }],
+  })
+})
+
+test('a saved import approval is bound to the catalog, selection, and requested addition count', async () => {
+  const { catalogChanges, catalogImportApproval, validateCatalogApproval } = await import('../src/movie-catalog-refresh.js')
+  const [active] = selectCatalogMovies([], 1).movies
+  const next = { ...active, id: 'tt12345933', imdbId: 'tt12345933' }
+  const approval = catalogImportApproval([active], [active, next], 1)
+  const review = { target: 2, coverage: catalogCoverage([active, next]), ...catalogChanges([active], [active, next]) }
+  const validate = (current: typeof approval) => validateCatalogApproval(approval, current, review, review)
+
+  validate(catalogImportApproval([{ ...active, synopsis: 'New synopsis.' }], [active, next], 1))
+  assert.throws(() => validate(catalogImportApproval([{ ...active, duration: 70 }], [active, next], 1)), /successful preview/)
+  assert.throws(() => validate(catalogImportApproval([active], [active, { ...next, year: 2005 }], 1)), /successful preview/)
+  assert.throws(() => validate(catalogImportApproval([active], [active, next], null)), /successful preview/)
+})
+
+test('import approval rejects a tampered review without treating a background synopsis as a catalog update', async () => {
+  const { catalogChanges, catalogImportApproval, validateCatalogApproval } = await import('../src/movie-catalog-refresh.js')
+  const [active] = selectCatalogMovies([], 1).movies
+  const revised = { ...active, duration: 105 }
+  const next = { ...active, id: 'tt12345933', imdbId: 'tt12345933' }
+  const movies = [revised, next]
+  const confirmation = catalogImportApproval([active], movies, 1)
+  const buildReview = (before: CatalogImportMovie) => ({ target: 2, coverage: catalogCoverage(movies), ...catalogChanges([before], movies) })
+  const reviewed = buildReview(active)
+  const refreshed = buildReview({ ...active, synopsis: 'Supplied by the metadata worker.' })
+  const tamperedAddition = { ...reviewed, added: [{ ...reviewed.added[0], imdbId: 'tt12345934' }] }
+  const tamperedUpdate = { ...reviewed, updated: [] }
+
+  assert.throws(() => validateCatalogApproval(confirmation, confirmation, tamperedAddition, reviewed), /successful preview/)
+  assert.throws(() => validateCatalogApproval(confirmation, confirmation, tamperedUpdate, reviewed), /successful preview/)
+  assert.throws(() => validateCatalogApproval(confirmation, confirmation, undefined, reviewed), /successful preview/)
+  validateCatalogApproval(confirmation, confirmation, JSON.parse(JSON.stringify(reviewed)), refreshed)
+})
+
+test('a verified standalone feature can override source flags while curated and runtime exclusions still apply', () => {
+  const imdbId = 'tt11023922'
+  const feature = film(503, imdbId, 90)
+  const alias = 'tt12345934'
+  const flag = (id: string) => ({ imdb: { value: id }, nonFeature: { value: '1' } })
+  const addOnly = { addOnly: true }
+  const select = (...bindings: WikidataBinding[]) => selectCatalogMovies(bindings, 1, 2025, [], new Set(), addOnly)
+    .movies.map(movie => movie.imdbId)
+
+  assert.deepEqual(select(feature, flag(imdbId)), [imdbId])
+  assert.deepEqual(select(feature, film(503, alias, 95), flag(alias)), [imdbId])
+  assert.deepEqual(select(feature, film(503, 'tt4661600', 95), flag(imdbId)), [])
+  assert.deepEqual(select({ ...feature, duration: { value: '59' } }, flag(imdbId)), [])
 })
 
 test('verified runtime evidence can fill a missing active catalogue runtime', () => {

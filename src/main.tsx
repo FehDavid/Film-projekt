@@ -23,6 +23,11 @@ const voteOptions = Object.keys(votes) as Vote[]
 const ratingFormat = new Intl.NumberFormat('hu-HU', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
 const operatorName = import.meta.env.VITE_PRIVACY_OPERATOR_NAME?.trim()
 const operatorEmail = import.meta.env.VITE_PRIVACY_CONTACT_EMAIL?.trim()
+const informationTitles = {
+  help: 'Hogyan működik?',
+  privacy: 'Adatkezelés',
+  sources: 'Filmadatok forrásai',
+}
 const familiarityLabels: Record<Familiarity, string> = {
   known: 'Ismert filmet',
   hidden: 'Kevésbé ismert filmet',
@@ -63,7 +68,7 @@ function App() {
   const [creatingRoom, setCreatingRoom] = useState(false)
   const [createError, setCreateError] = useState('')
   const [roomVoting, setRoomVoting] = useState(false)
-  const help = useRef<HTMLDialogElement>(null)
+  const [information, setInformation] = useState<keyof typeof informationTitles | null>(null)
   const voteCount = session ? Object.keys(session.ballots).length : 0
   const pageKey = session ? session.stage + voteCount : 'home'
   const voting = room ? roomVoting : session?.stage === 'voting'
@@ -118,34 +123,37 @@ function App() {
           <a className="brand" href="./" onClick={event => { event.preventDefault(); home() }}>
             Ma nálam <em>film</em>
           </a>}
-        <button className="help-link" onClick={() => help.current?.showModal()}>
-          Hogyan működik?
+        <button className="help-link" aria-haspopup="dialog" onClick={() => setInformation('help')}>
+          {informationTitles.help}
         </button>
       </div>
     </header>
     {room ? <RoomFlow key={room.code} {...room} home={home} solo={continueSolo} onVotingChange={setRoomVoting} />
       : session ? <FilmFlow session={session} update={setSession} home={home} />
         : <Home onStart={start} creatingRoom={creatingRoom} error={createError} />}
-    <dialog ref={help} aria-labelledby="help-title">
-      <div className="dialog-heading">
-        <h2 id="help-title">Hogyan működik?</h2>
-        <form method="dialog"><button className="icon-button" aria-label="Bezárás"><X aria-hidden /></button></form>
-      </div>
-      <ol>
-        <li>Egyéni módban add meg, milyen filmet keresel, majd szavazz a tíz kiválasztott filmre.</li>
-        <li>Társas módban a meghívóval és egy becenévvel csatlakozhatsz. A házigazda indítja a kört. Ha mindenki elküldte a választását, ugyanarra a tíz filmre szavaztok. A kör végén a szoba résztvevői láthatják egymás szavazatait az ajánlott filmeknél.</li>
-      </ol>
-      <section className="film-sources" aria-labelledby="film-sources-title">
-        <h3 id="film-sources-title">Filmadatok forrásai</h3>
+    <footer className="site-width site-footer">
+      <button className="help-link" aria-haspopup="dialog" onClick={() => setInformation('privacy')}>
+        {informationTitles.privacy}
+      </button>
+      <button className="help-link" aria-haspopup="dialog" onClick={() => setInformation('sources')}>
+        {informationTitles.sources}
+      </button>
+    </footer>
+    {information && <InformationDialog title={informationTitles[information]} close={() => setInformation(null)}>
+      {information === 'help' && <ol>
+        <li><strong>Válassz játékmódot, majd nyomd meg a Kezdés gombot.</strong> Társas módban a vendégek meghívóval és becenévvel csatlakoznak. A kört a házigazda indítja.</li>
+        <li><strong>Add meg, milyen filmet keresel.</strong> Válassz műfajt és jelöld be, mennyire ismert filmet szeretnél.</li>
+        <li><strong>Szavazz a tíz filmre.</strong> A Tovább gombbal mentsd a választásod. Az utolsó filmnél válaszd a Szavazás befejezése gombot. A kör végén látod az eredményt.</li>
+      </ol>}
+      {information === 'sources' && <>
         <p>A bővített filmkatalógus adatforrása a <a href="https://www.wikidata.org/wiki/Help:Data_access" target="_blank" rel="noreferrer">Wikidata</a>.</p>
         <p>A poszterhivatkozásokat és az IMDb-pontszámokat a <a href="https://reeldb.io/" target="_blank" rel="noreferrer">ReelDB</a> szolgáltatja.</p>
         <p>Egyes filmposzterek a TMDB-től származnak.</p>
         <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer"><img src="./tmdb-logo.svg" alt="The Movie Database" width="110" /></a>
         <p lang="en">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
         <p>A korábban betöltött IMDb-pontszámok forrása Brian Fritz <a href="https://www.omdbapi.com/" target="_blank" rel="noreferrer">OMDb API-ja</a> is lehet (<a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a>).</p>
-      </section>
-      <section className="film-sources" aria-labelledby="privacy-title">
-        <h3 id="privacy-title">Adatkezelés</h3>
+      </>}
+      {information === 'privacy' && <>
         {operatorName && operatorEmail && <p>A Filmest üzemeltetője {operatorName}. Adatkezelési kérdésekben és az adataiddal kapcsolatos kérésekkel ezen a címen keresheted: <a href={`mailto:${operatorEmail}`}>{operatorEmail}</a>.</p>}
         <p><strong>Egyéni mód.</strong> A szerver megkapja a filmválasztási beállításaidat, az esetleg kizárt filmek azonosítóit és a kérés véletlen azonosítóját. A kiválasztott filmlistát és a kérés azonosítóját 24 óráig őrzi egy esetleges újrapróbáláshoz. Szavazataidat és a játék állását a böngésző az adott lap munkamenetében tárolja.</p>
         <p><strong>Társas mód.</strong> A szerver a szoba működéséhez tárolja a becenevet, a műfaji és ismertségi választásokat, a szavazatokat és a munkamenet-token hashét. A böngésző a visszatéréshez helyben tárolja a saját tokenedet. A létrehozás és a csatlakozás befejezéséig a böngésző külön kérésazonosítót is tárol az újrapróbáláshoz. A kör végén a résztvevők láthatják egymás szavazatait a javasolt filmeknél.</p>
@@ -154,9 +162,24 @@ function App() {
         <p>Az éles alkalmazást a Render szolgálja ki. A játékadatokat a Supabase adatbázisa tárolja. <a href="https://render.com/privacy" target="_blank" rel="noreferrer">Render adatvédelmi tájékoztatója</a> · <a href="https://supabase.com/privacy" target="_blank" rel="noreferrer">Supabase adatvédelmi tájékoztatója</a></p>
         <p>A külső poszterek betöltésekor a böngésző a ReelDB vagy a TMDB képkiszolgálójához kapcsolódik. A képkiszolgáló láthatja a böngésző IP-címét.</p>
         <p>Az adatkezelés miatt panasszal fordulhatsz az illetékes felügyeleti hatósághoz. Magyarországon ez a <a href="https://www.naih.hu/ugyfelszolgalat-kapcsolat" target="_blank" rel="noreferrer">Nemzeti Adatvédelmi és Információszabadság Hatóság</a>.</p>
-      </section>
-    </dialog>
+      </>}
+    </InformationDialog>}
   </>
+}
+
+function InformationDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+
+  useLayoutEffect(() => dialog.current?.showModal(), [])
+
+  return <dialog ref={dialog} aria-labelledby={titleId} onClose={close}>
+    <div className="dialog-heading">
+      <h2 id={titleId}>{title}</h2>
+      <form method="dialog"><button className="icon-button" aria-label="Bezárás"><X aria-hidden /></button></form>
+    </div>
+    <div className="information-copy">{children}</div>
+  </dialog>
 }
 
 function Home({ onStart, creatingRoom, error }: { onStart: (mode: PlayMode) => void; creatingRoom: boolean; error: string }) {

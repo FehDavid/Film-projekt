@@ -20,7 +20,7 @@ Az egyéni szavazás a `npm run dev` paranccsal a helyi tartalék katalógusról
 ## A magyar filmes katalógus betöltése
 
 1. Futtasd az `npm.cmd run db:migrate` parancsot a katalógustáblák létrehozásához.
-2. Mentsd el a Wikidata-exportot egy ideiglenes fájlba. A próbaimport olvasási joggal összeveti az exportot a jelenlegi katalógussal, majd kiírja a hozzáadandó és törlendő filmeket, illetve a műfaji lefedettséget. [Wikidata adatexport](https://www.wikidata.org/wiki/Help:Data_access)
+2. Mentsd el a Wikidata-exportot egy ideiglenes fájlba. A próbaimport olvasási joggal összeveti az exportot a jelenlegi katalógussal. A mentett előnézetben láthatók az új és archiválandó címek, a meglévő mezők javításai és a műfaji lefedettség. [Wikidata adatexport](https://www.wikidata.org/wiki/Help:Data_access)
 
    ```powershell
    $catalogExport = Join-Path $env:TEMP "film-catalog-$(Get-Date -Format yyyyMMdd-HHmmss).json"
@@ -29,11 +29,15 @@ Az egyéni szavazás a `npm run dev` paranccsal a helyi tartalék katalógusról
 
 3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A frissítés 2 000 egyedi IMDb-azonosítót, műfajonként legalább 150 filmet és mindkét ismertségi csoportot ellenőrzi. A megtartott filmek aktuális leírásait megőrzi. A cserék egyetlen tranzakcióban kerülnek a katalógusba. A korábban elmentett próbaimporthoz készíts új előnézetet a `--dry-run --input $catalogExport --output` kapcsolókkal és új kimeneti fájllal.
 
+A `--dry-run --add-count 42 --output <előnézet.json>` egy 42 új IMDb-azonosítós bővítést készít elő, nulla archiválással és visszaaktiválással. Az alkalmazáshoz add meg a mentett előnézetet `--input <előnézet.json>` kapcsolóval. A parancs abból olvassa a bővítés darabszámát és ellenőrzi az áttekintett változásokat. A régi formátumszűréssel készült v4 exportokhoz friss Wikidata-lekérés szükséges.
+
 Az új körök az 1990-től megjelent, legalább 60 perces, önálló filmek közül válogatnak. A teljesen animációs filmekhez válaszd ki az Animáció műfajt. Az igazolt élőszereplős–animációs hibridek más műfajuk alapján is bekerülhetnek. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek a `shared/catalog-exclusions.ts` fájlban szerepelnek. Az ellenőrzött adatjavításokat és a formátum miatt félretett címeket a `shared/catalog-editorial.ts` tartalmazza.
 
 Az ellenőrzött katalógusjavításokat az `npm.cmd run movies:catalog:repair -- --dry-run --output <előnézet.json>` paranccsal lehet előnézni. A 015-ös migráció után az `npm.cmd run movies:catalog:repair -- --input <előnézet.json> --backup <mentés.json>` alkalmazza a változásokat, és megőrzi az érintett mezők korábbi értékeit. A félretett filmek adatai tárolva maradnak. A 2 000 címre vonatkozó cél az aktív válogatásra érvényes.
 
 A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlban add meg `REELDB_API_KEY` néven. A 007-es migráció alkalmazása után a szerver a katalógus hiányzó adatait háttérben tölti be. A szavazási körök címei elsőbbséget kapnak, a már eltárolt poszterlinkeket és IMDb-pontszámokat pedig a kör adataival együtt küldi el a szerver. [ReelDB](https://reeldb.io/)
+
+A `npm.cmd run movies:metadata:fill -- --dry-run --imdb tt1673431 --output <előnézet.json>` pontos IMDb-azonosító alapján keresi a hiányzó adatokat, a közös ReelDB-kvótán belül. Több címhez ismételd meg a `--imdb` kapcsolót. Az `npm.cmd run movies:metadata:fill -- --input <előnézet.json> --backup <mentés.json>` az ellenőrzött értékeket az aktív filmek üres mezőibe menti.
 
 Az `npm.cmd run movies:catalog:audit` a 010-es migráció után olvasási módban listázza a műfaj- és játékidőeltéréseket, valamint a hiányzó adatokat. A riport a korábban lekért, IMDb-azonosítóval egyeztetett ReelDB-adatokat használja. A javítási pontok állapota a [javítási tervben](docs/javitasi-terv.md) követhető.
 

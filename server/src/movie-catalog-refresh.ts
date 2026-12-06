@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
 import { catalogOverrides } from '../../shared/catalog-editorial.js'
 import { catalogTarget, isSelectableCatalogMovie, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
@@ -10,6 +11,78 @@ export function catalogFingerprint(movies: readonly CatalogImportMovie[]): strin
     evidenceDuration: evidenceDuration ?? null, editorialSynopsis: catalogOverrides[imdbId]?.synopsis ?? null,
   })).sort((a, b) => a.id.localeCompare(b.id))
   return createHash('sha256').update(JSON.stringify(structure)).digest('hex')
+}
+
+function catalogMembershipChanges(before: readonly CatalogImportMovie[], movies: readonly CatalogImportMovie[]) {
+  const existing = new Map(before.map(movie => [movie.imdbId, movie]))
+  const selected = new Set(movies.map(movie => movie.imdbId))
+  const added = movies.filter(movie => !existing.has(movie.imdbId))
+  const reactivated = movies.filter(movie => existing.get(movie.imdbId)?.catalogActive === false)
+  const deactivated = before.filter(movie => movie.catalogActive !== false && !selected.has(movie.imdbId))
+  return { existing, added, reactivated, deactivated }
+}
+
+function catalogReviewFields({ id, imdbId, title, year, duration, genres, familiarity }: CatalogImportMovie) {
+  return { id, imdbId, title, year, duration, genres, familiarity }
+}
+
+export function catalogChanges(before: readonly CatalogImportMovie[], movies: readonly CatalogImportMovie[]) {
+  const { existing, added, reactivated, deactivated } = catalogMembershipChanges(before, movies)
+  const updated = movies.flatMap(movie => {
+    const saved = existing.get(movie.imdbId)
+    if (!saved) return []
+    const before = catalogReviewFields(saved)
+    const after = catalogReviewFields(movie)
+    const synopsis = catalogOverrides[movie.imdbId]?.synopsis
+    if (synopsis !== undefined && saved.synopsis !== synopsis) {
+      return [{ before: { ...before, synopsis: saved.synopsis }, after: { ...after, synopsis } }]
+    }
+    return isDeepStrictEqual(before, after) ? [] : [{ before, after }]
+  })
+  return {
+    added: added.map(movie => ({ ...catalogReviewFields(movie), synopsis: catalogOverrides[movie.imdbId]?.synopsis ?? movie.synopsis })),
+    reactivated: reactivated.map(catalogReviewFields),
+    deactivated: deactivated.map(catalogReviewFields),
+    updated,
+  }
+}
+
+function assertStableMovieIds(existing: ReadonlyMap<string, CatalogImportMovie>, movies: readonly CatalogImportMovie[]) {
+  if (movies.some(({ id, imdbId }) => existing.has(imdbId) && existing.get(imdbId)?.id !== id)) {
+    throw new Error('The proposed movie catalog changes an existing movie ID.')
+  }
+}
+
+export function validateCatalogAddition(
+  before: readonly CatalogImportMovie[], movies: readonly CatalogImportMovie[], addCount: number,
+): void {
+  const { existing, added, reactivated, deactivated } = catalogMembershipChanges(before, movies)
+  assertStableMovieIds(existing, movies)
+  if (added.length !== addCount || reactivated.length || deactivated.length) {
+    throw new Error(`The import must add exactly ${addCount} new IMDb IDs. It would add ${added.length}, reactivate ${reactivated.length} and deactivate ${deactivated.length}.`)
+  }
+}
+
+export interface CatalogImportApproval {
+  before: string
+  selection: string
+  addCount: number | null
+}
+
+export function catalogImportApproval(
+  before: readonly CatalogImportMovie[], movies: readonly CatalogImportMovie[], addCount: number | null,
+): CatalogImportApproval {
+  return { before: catalogFingerprint(before), selection: catalogFingerprint(movies), addCount }
+}
+
+export function validateCatalogApproval(
+  approved: CatalogImportApproval | undefined, current: CatalogImportApproval,
+  approvedReview: unknown, currentReview: ReturnType<typeof catalogChanges> & { target: number; coverage: ReturnType<typeof catalogCoverage> },
+) {
+  if (!approved || approved.before !== current.before || approved.selection !== current.selection || approved.addCount !== current.addCount
+    || !isDeepStrictEqual(approvedReview, currentReview)) {
+    throw new Error('The input must match a successful preview of the current catalog. Generate a new file with --dry-run --output.')
+  }
 }
 
 export function validateMovieCatalog(movies: readonly CatalogImportMovie[], target = catalogTarget, minimum = minimumGenreCoverage): void {
@@ -40,11 +113,13 @@ export async function applyMovieCatalog(
   movies: readonly CatalogImportMovie[],
   target = catalogTarget,
   minimum = minimumGenreCoverage,
+  addCount?: number,
 ) {
   validateMovieCatalog(movies, target, minimum)
-  const previousIds = new Map(before.map(movie => [movie.imdbId, movie.id]))
-  if (movies.some(({ id, imdbId }) => previousIds.has(imdbId) && previousIds.get(imdbId) !== id)) {
-    throw new Error('The proposed movie catalog changes an existing movie ID.')
+  if (addCount === undefined) {
+    assertStableMovieIds(new Map(before.map(movie => [movie.imdbId, movie])), movies)
+  } else {
+    validateCatalogAddition(before, movies, addCount)
   }
 
   const client = await pool.connect()
@@ -53,7 +128,9 @@ export async function applyMovieCatalog(
     // The metadata worker locks a job before updating its catalog row.
     await client.query('LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE')
     await client.query('LOCK TABLE film_app.movie_catalog IN SHARE ROW EXCLUSIVE MODE')
-    if (catalogFingerprint(await readMovieCatalog(client)) !== catalogFingerprint(before)) {
+    const lockedCatalog = await readMovieCatalog(client)
+    if (catalogFingerprint(lockedCatalog) !== catalogFingerprint(before)
+      || !isDeepStrictEqual(catalogChanges(lockedCatalog, movies), catalogChanges(before, movies))) {
       throw new Error('The database catalog changed during the import. Run the preview again.')
     }
     const selected = movies.map(movie => ({
@@ -77,10 +154,10 @@ export async function applyMovieCatalog(
           IS DISTINCT FROM (EXCLUDED.title, EXCLUDED.year, EXCLUDED.duration, EXCLUDED.genres, EXCLUDED.familiarity)
         OR (EXCLUDED.imdb_id = ANY($2::text[]) AND saved.synopsis IS DISTINCT FROM EXCLUDED.synopsis)
     `, [JSON.stringify(selected), editorialSynopses])
-    const { rowCount: deactivated } = await client.query(`
+    const deactivated = addCount === undefined ? (await client.query(`
       UPDATE film_app.movie_catalog SET catalog_active = false
       WHERE catalog_active AND NOT (imdb_id = ANY($1::text[]))
-    `, [movies.map(movie => movie.imdbId)])
+    `, [movies.map(movie => movie.imdbId)])).rowCount : 0
     await client.query('COMMIT')
     return { updated, deactivated }
   } catch (error) {

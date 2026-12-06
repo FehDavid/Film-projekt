@@ -1,8 +1,9 @@
 import { catalogHybridIds, catalogOverrides } from '../../shared/catalog-editorial.js'
 import { bundledMovieImdbId, catalogTarget, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
-import { catalogCoverage, firstCatalogYear, selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type WikidataBinding } from './movie-catalog-import.js'
+import { catalogCoverage, firstCatalogYear, selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type CatalogSelectionOptions, type WikidataBinding } from './movie-catalog-import.js'
 
 export const wikidataEndpoint = 'https://query-next.wikidata.org/sparql'
+export const releaseEvidenceRevision = 1
 const pageSize = 240
 const releaseBatchSize = 150
 const minimumReleaseBatchSize = 25
@@ -45,6 +46,7 @@ interface GenrePeriod {
 export interface CatalogSnapshot {
   source: typeof wikidataEndpoint
   version: 4
+  releaseEvidenceRevision: typeof releaseEvidenceRevision
   retrievedAt: string
   bindings: WikidataBinding[]
   failedPages: string[]
@@ -109,6 +111,7 @@ ORDER BY DESC(?sitelinks) ?film ?imdb`
 }
 
 function releaseYearQuery(imdbIds: readonly string[]): string {
+  // Genre ancestry can describe a film's subject without establishing its format.
   return `
 SELECT ?imdb (MIN(YEAR(?release)) AS ?year) (MAX(?minutes) AS ?duration) (MAX(?nonFeatureValue) AS ?nonFeature) WHERE {
   VALUES ?imdb { ${imdbIds.map((id) => JSON.stringify(id)).join(' ')} }
@@ -121,7 +124,7 @@ SELECT ?imdb (MIN(YEAR(?release)) AS ?year) (MAX(?minutes) AS ?duration) (MAX(?n
   OPTIONAL { ${filmRuntime} }
   BIND(IF(EXISTS {
     VALUES ?nonFeatureClass { ${nonFeatureClasses.map(id => `wd:${id}`).join(' ')} }
-    ?film (wdt:P31|wdt:P136)/wdt:P279* ?nonFeatureClass.
+    ?film (wdt:P31/wdt:P279*|wdt:P136) ?nonFeatureClass.
   }, 1, 0) AS ?nonFeatureValue)
 }
 GROUP BY ?imdb`
@@ -293,6 +296,7 @@ async function loadReleaseYears(
 export async function fetchCatalogSnapshot(
   target: number,
   existing: readonly CatalogImportMovie[] = [],
+  options: CatalogSelectionOptions = {},
 ): Promise<CatalogSnapshot> {
   const retrievedAt = new Date().toISOString()
   const lastYear = new Date(retrievedAt).getUTCFullYear()
@@ -305,6 +309,7 @@ export async function fetchCatalogSnapshot(
   const snapshot: CatalogSnapshot = {
     source: wikidataEndpoint,
     version: 4,
+    releaseEvidenceRevision,
     retrievedAt,
     bindings: [],
     failedPages: [],
@@ -356,9 +361,9 @@ export async function fetchCatalogSnapshot(
   let pending = fullPages
   for (let offset = pageSize; !snapshot.failedPages.length; offset += pageSize) {
     const { movies, retainedCount } = selectCatalogMovies(
-      catalogBindingsWithReleaseEvidence(snapshot), target, lastYear, existing, new Set(snapshot.animatedImdbIds),
+      catalogBindingsWithReleaseEvidence(snapshot), target, lastYear, existing, new Set(snapshot.animatedImdbIds), options,
     )
-    const insufficient = target < catalogTarget ? [] : catalogCoverage(movies).filter(
+    const insufficient = target < catalogTarget && !options.addOnly ? [] : catalogCoverage(movies).filter(
       ({ total, known, hidden }) => total < minimumGenreCoverage || !known || !hidden,
     )
     if (movies.length >= target && !insufficient.length) break
