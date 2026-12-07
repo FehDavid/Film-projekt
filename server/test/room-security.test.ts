@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { databaseStartupError } from '../src/database.js'
+import { Client } from 'pg'
+import { databaseStartupError, makePool } from '../src/database.js'
 import { RoomSessions } from '../src/room-sessions.js'
 import { ErrorMonitor } from '../src/error-monitor.js'
 
 test('reports the database startup phase and a known failure category', () => {
   const withCode = (code: string, message = '') => Object.assign(new Error(message), { code })
   const cases = [
-    ['connect', withCode('SELF_SIGNED_CERT_IN_CHAIN'), 'tls'],
-    ['connect', new Error('The server does not support SSL connections'), 'tls'],
+    ['connect', withCode('SELF_SIGNED_CERT_IN_CHAIN'), 'tls reason=untrusted-ca'],
+    ['connect', withCode('ERR_TLS_CERT_ALTNAME_INVALID'), 'tls reason=hostname'],
+    ['connect', new Error('The server does not support SSL connections'), 'tls reason=unsupported'],
     ['connect', withCode('28P01'), 'authentication'],
     ['connect', withCode('XX000', '(ECIRCUITBREAKER) too many authentication failures'), 'pooler-block'],
     ['connect', withCode('ECONNREFUSED'), 'network'],
@@ -33,6 +36,34 @@ test('database startup diagnostics redact unrecognized errors and connection det
   assert.equal(diagnostic.message, 'Room database startup failed [phase=connect category=unknown].')
   assert.equal(diagnostic.cause, undefined)
   assert.doesNotMatch(diagnostic.stack ?? diagnostic.message, /fake-password|example\.test/)
+  assert.equal(databaseStartupError('connect', Object.assign(new Error(secret), {
+    code: 'SELF_SIGNED_CERT_IN_CHAIN',
+  }), true).message, 'Room database startup failed [phase=connect category=tls reason=untrusted-ca ca=configured].')
+})
+
+test('keeps the Supabase CA and strict verification when the URL selects direct TLS', async () => {
+  const url = new URL('postgresql://test@example.test/postgres?sslnegotiation=direct')
+  url.searchParams.set('sslrootcert', 'server/prod-ca-2021.crt')
+  const pool = makePool(url.href)
+  try {
+    const client = new Client(pool.options)
+    assert.deepEqual(client.ssl, { rejectUnauthorized: true, ca: readFileSync('server/prod-ca-2021.crt', 'utf8') })
+    assert.equal(pool.options.sslnegotiation, 'direct')
+  } finally {
+    await pool.end()
+  }
+})
+
+test('uses the bundled CA for a Render Supabase pooler URL without a configured CA', async () => {
+  const pool = makePool('postgresql://test@aws-example.pooler.supabase.com:5432/postgres', 'DATABASE_URL', {
+    useBundledSupabaseCa: true,
+  })
+  try {
+    const client = new Client(pool.options)
+    assert.deepEqual(client.ssl, { rejectUnauthorized: true, ca: readFileSync('server/prod-ca-2021.crt', 'utf8') })
+  } finally {
+    await pool.end()
+  }
 })
 
 test('issues repeatable server tokens for idempotent requests, separated by room and operation', () => {

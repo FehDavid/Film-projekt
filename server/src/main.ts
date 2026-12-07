@@ -30,12 +30,13 @@ async function bootstrap(): Promise<void> {
   const roomSessionSecret = process.env.ROOM_SESSION_SECRET?.trim() || (production ? undefined :
     createHmac('sha256', databaseUrl).update('film-room-session-development-v1').digest('hex'))
   const monitor = new ErrorMonitor({ notify: alertWebhook(process.env.ALERT_WEBHOOK_URL?.trim()) })
-  const pool = makePool(databaseUrl)
+  const pool = makePool(databaseUrl, 'DATABASE_URL', { useBundledSupabaseCa: onRender })
   pool.on('error', () => monitor.report('database'))
 
   try {
     const client = await pool.connect().catch((error: unknown) => {
-      throw databaseStartupError('connect', error)
+      const ssl = pool.options.ssl
+      throw databaseStartupError('connect', error, !!(ssl && typeof ssl === 'object' && ssl.ca))
     })
     // pg emits socket errors on checked-out clients as well as rejecting active queries.
     const handleClientError = () => {}
