@@ -1,7 +1,39 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { databaseStartupError } from '../src/database.js'
 import { RoomSessions } from '../src/room-sessions.js'
 import { ErrorMonitor } from '../src/error-monitor.js'
+
+test('reports the database startup phase and a known failure category', () => {
+  const withCode = (code: string, message = '') => Object.assign(new Error(message), { code })
+  const cases = [
+    ['connect', withCode('SELF_SIGNED_CERT_IN_CHAIN'), 'tls'],
+    ['connect', new Error('The server does not support SSL connections'), 'tls'],
+    ['connect', withCode('28P01'), 'authentication'],
+    ['connect', withCode('XX000', '(ECIRCUITBREAKER) too many authentication failures'), 'pooler-block'],
+    ['connect', withCode('ECONNREFUSED'), 'network'],
+    ['schema', new Error('Connection terminated unexpectedly'), 'network'],
+    ['connect', new Error('Connection terminated due to connection timeout'), 'timeout'],
+    ['connect', new Error('wrapped', { cause: withCode('ENOTFOUND') }), 'network'],
+    ['schema', withCode('42703'), 'schema'],
+    ['schema', withCode('42501'), 'permissions'],
+  ] as const
+
+  for (const [phase, error, category] of cases) {
+    assert.equal(databaseStartupError(phase, error).message,
+      `Room database startup failed [phase=${phase} category=${category}].`)
+  }
+})
+
+test('database startup diagnostics redact unrecognized errors and connection details', () => {
+  const secret = 'postgresql://test:fake-password@example.test/postgres'
+  const original = Object.assign(new Error(secret, { cause: new Error(secret) }), { code: secret })
+  const diagnostic = databaseStartupError('connect', original)
+
+  assert.equal(diagnostic.message, 'Room database startup failed [phase=connect category=unknown].')
+  assert.equal(diagnostic.cause, undefined)
+  assert.doesNotMatch(diagnostic.stack ?? diagnostic.message, /fake-password|example\.test/)
+})
 
 test('issues repeatable server tokens for idempotent requests, separated by room and operation', () => {
   const secret = 'ab'.repeat(32)

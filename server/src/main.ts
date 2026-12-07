@@ -3,7 +3,7 @@ import { access } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { Logger } from '@nestjs/common'
 import { createApp } from './app.js'
-import { makePool } from './database.js'
+import { databaseStartupError, makePool } from './database.js'
 import { alertWebhook, ErrorMonitor } from './error-monitor.js'
 import { readSynopsisConfig } from './movie-synopsis.js'
 
@@ -34,26 +34,41 @@ async function bootstrap(): Promise<void> {
   pool.on('error', () => monitor.report('database'))
 
   try {
-    await pool.query(`SELECT 1 FROM film_app.rooms CROSS JOIN film_app.rounds CROSS JOIN film_app.round_movies
-      CROSS JOIN film_app.round_votes CROSS JOIN film_app.movie_catalog
-      CROSS JOIN film_app.solo_movie_rounds CROSS JOIN film_app.movie_metadata
-      CROSS JOIN film_app.movie_metadata_jobs CROSS JOIN film_app.reeldb_request_gate
-      CROSS JOIN film_app.reeldb_requests CROSS JOIN film_app.movie_catalog_evidence
-      CROSS JOIN film_app.movie_synopsis_provider_gate CROSS JOIN film_app.participants
-      WHERE movie_metadata_jobs.round_priority AND rooms.expires_at IS NOT NULL AND rooms.requires_start_revision IS NOT NULL
-        AND solo_movie_rounds.expires_at IS NOT NULL AND participants.left_at IS NULL AND participants.last_seen_at IS NULL
-        AND rounds.superseded_at IS NULL AND movie_catalog.catalog_active AND movie_catalog.synopsis_attempts = 0
-        AND movie_catalog.synopsis_recovery_status IS NULL LIMIT 0`).catch(() => {
-      throw new Error('Could not verify the room database. Check the connection and run the migrations.')
+    const client = await pool.connect().catch((error: unknown) => {
+      throw databaseStartupError('connect', error)
     })
-    const { rows: [database] } = await pool.query<{ server_encoding: string }>('SHOW server_encoding')
-    if (database.server_encoding !== 'UTF8') {
-      throw new Error('The room database must use UTF-8 encoding to store movie titles and descriptions.')
+    // pg emits socket errors on checked-out clients as well as rejecting active queries.
+    const handleClientError = () => {}
+    client.on('error', handleClientError)
+    const handleSchemaError = (error: unknown): never => {
+      throw databaseStartupError('schema', error)
     }
-    const { rows: [retention] } = await pool.query<{ available: boolean | null }>(
-      `SELECT has_function_privilege(to_regprocedure('film_app.purge_superseded_round(uuid)'), 'EXECUTE') AS available`,
-    )
-    if (!retention.available) throw new Error('Could not verify the room retention function. Run the database migrations.')
+    let verified = false
+    try {
+      await client.query(`SELECT 1 FROM film_app.rooms CROSS JOIN film_app.rounds CROSS JOIN film_app.round_movies
+        CROSS JOIN film_app.round_votes CROSS JOIN film_app.movie_catalog
+        CROSS JOIN film_app.solo_movie_rounds CROSS JOIN film_app.movie_metadata
+        CROSS JOIN film_app.movie_metadata_jobs CROSS JOIN film_app.reeldb_request_gate
+        CROSS JOIN film_app.reeldb_requests CROSS JOIN film_app.movie_catalog_evidence
+        CROSS JOIN film_app.movie_synopsis_provider_gate CROSS JOIN film_app.participants
+        WHERE movie_metadata_jobs.round_priority AND rooms.expires_at IS NOT NULL AND rooms.requires_start_revision IS NOT NULL
+          AND solo_movie_rounds.expires_at IS NOT NULL AND participants.left_at IS NULL AND participants.last_seen_at IS NULL
+          AND rounds.superseded_at IS NULL AND movie_catalog.catalog_active AND movie_catalog.synopsis_attempts = 0
+          AND movie_catalog.synopsis_recovery_status IS NULL LIMIT 0`).catch(handleSchemaError)
+      const { rows: [database] } = await client.query<{ server_encoding: string }>('SHOW server_encoding')
+        .catch(handleSchemaError)
+      if (database.server_encoding !== 'UTF8') {
+        throw new Error('The room database must use UTF-8 encoding to store movie titles and descriptions.')
+      }
+      const { rows: [retention] } = await client.query<{ available: boolean | null }>(
+        `SELECT has_function_privilege(to_regprocedure('film_app.purge_superseded_round(uuid)'), 'EXECUTE') AS available`,
+      ).catch(handleSchemaError)
+      if (!retention.available) throw new Error('Could not verify the room retention function. Run the database migrations.')
+      verified = true
+    } finally {
+      client.release(!verified)
+      client.off('error', handleClientError)
+    }
     const synopsis = onRender ? undefined : readSynopsisConfig(process.env)
     if (synopsis?.quota) await pool.query('SELECT requested_at FROM film_app.gemini_synopsis_requests LIMIT 0').catch(() => {
       throw new Error('Could not verify Gemini quota storage. Run the database migrations.')
