@@ -5,7 +5,7 @@ import type { MovieMetadata as ProviderMovieMetadata, MovieMetadataById } from '
 import type { RoomErrorCode, RoomSnapshot, RoundSnapshot } from '../shared/rooms'
 import { genres, type Familiarity, type Genre, type Movie, type Preference } from './movie-types'
 import { requestSoloRound, useRoundMetadata } from './movie-api'
-import { votes, type RankedMovieResult, type RoundResult, type Vote } from './results'
+import { getResults, votes, type RankedMovieResult, type RoundResult, type Vote } from './results'
 import {
   closeRoom, createRoom, deleteRoom, forgetRoomToken, getRoom, joinRoom, leaveRoom, readRoomToken,
   removeRoundParticipant, restartRoom, RoomError, setRoomNickname, startRoom, submitRoomPreference, submitRoomVote,
@@ -184,13 +184,13 @@ function FilmFlow({ session, update, home }: FlowProps) {
   const currentIndex = Object.keys(ballots).length
   const { familiarity } = preference
   const backLabel = stage === 'familiarity' ? 'Műfajok' : 'Kezdőlap'
-  const wide = stage === 'voting' || stage === 'results'
-  const metadata = useRoundMetadata(wide ? movies : undefined, offset, session.metadata)
-  const firstMovie = stage === 'voting' && currentIndex === 0 ? movies[0] : undefined
+  const voting = stage === 'voting'
+  const metadata = useRoundMetadata(voting || stage === 'results' ? movies : undefined, offset, session.metadata)
+  const firstMovie = voting && currentIndex === 0 ? movies[0] : undefined
   const firstMetadata = firstMovie && metadata[firstMovie.id]
   const preparingPoster = useFirstPoster(firstMovie ? offset : null, firstMetadata)
   const assembling = useAssemblyMessage(selecting || preparingPoster)
-  useNextPoster(stage === 'voting' ? metadata[movies[currentIndex + 1]?.id]?.posterUrl : undefined, preparingPoster)
+  useNextPoster(voting ? metadata[movies[currentIndex + 1]?.id]?.posterUrl : undefined, preparingPoster)
 
   useEffect(() => () => selectionRequest.current?.abort(), [])
 
@@ -246,15 +246,15 @@ function FilmFlow({ session, update, home }: FlowProps) {
   if (assembling) return <main className="site-width flow wide voting"><AssemblyCard /></main>
   if (preparingPoster) return <main className="site-width flow wide voting"><AssemblyCard hidden /></main>
 
-  return <main className={`site-width flow${wide ? ' wide' : ''}${stage === 'voting' ? ' voting' : ''}`}>
-    {stage !== 'voting' && <button className="flow-back" onClick={back}><ArrowLeft size={17} aria-hidden /> {backLabel}</button>}
+  return <main className={`site-width flow${voting ? ' wide voting' : ''}`}>
+    {!voting && <button className="flow-back" onClick={back}><ArrowLeft size={17} aria-hidden /> {backLabel}</button>}
     {stage === 'genres' && <GenrePicker selected={preference.genres}
       update={genres => update({ ...session, preference: { ...preference, genres } })}
       next={() => update({ ...session, stage: 'familiarity' })} />}
     {stage === 'familiarity' && <FamiliarityPicker selected={familiarity}
       update={familiarity => update({ ...session, preference: { ...preference, familiarity } })}
       submit={submitPreference} submitLabel={selecting ? 'Válogatás…' : 'Szavazás indítása'} disabled={selecting} />}
-    {stage === 'voting' && movies[currentIndex] && <>
+    {voting && movies[currentIndex] && <>
       <FlowHeader title="Szavazz a filmekre" />
       <Progress value={currentIndex + 1} total={movies.length} label="film" context="Egyéni válogatás" />
       <MovieCard key={movies[currentIndex].id} movie={movies[currentIndex]} metadata={metadata[movies[currentIndex].id]} />
@@ -850,7 +850,7 @@ function SharedResults({ result, metadata }: { result: RoundResult; metadata: Mo
   const { title, description } = resultCopy[result.kind]
   const { completed, shortlist, cutoffTied } = result
   const isTopThree = shortlist.length === 3
-  return <div className="shared-results">
+  return <div className="round-results">
     <FlowHeader kicker="Társas eredmény" title={isTopThree ? 'Top 3 film' : title}>
       {!isTopThree && description}
     </FlowHeader>
@@ -859,22 +859,51 @@ function SharedResults({ result, metadata }: { result: RoundResult; metadata: Mo
     {cutoffTied && <p className="result-cutoff-note muted">
       A lista határán az eredeti filmsorrend döntött a holtversenyben.
     </p>}
-    {shortlist.length > 0 && <ol className="result-shortlist" role="list" aria-label="Filmek rangsora">
-      {shortlist.map(entry => <li key={entry.movie.id} value={entry.rank}>
-        <SharedResultCard result={entry} completed={completed} metadata={metadata[entry.movie.id]} />
-      </li>)}
-    </ol>}
+    {shortlist.length > 0 && <ResultShortlist shortlist={shortlist} metadata={metadata}
+      renderVotes={entry => <GroupResultVotes result={entry} completed={completed} />} />}
   </div>
 }
 
-function SharedResultCard({ result, completed, metadata }: {
+function SoloResults({ session, metadata }: { session: Session; metadata: MovieMetadataById }) {
+  const { movies, ballots } = session
+  const { shortlist, cutoffTied } = getResults(movies, [{ name: 'Te', votes: ballots }])
+
+  if (!shortlist.length) return <div className="result-card result-empty">
+    <FlowHeader kicker="Egyéni válogatás" title="Nincs találat">
+      Egyik filmre sem adtál „Megnézném” vagy „Talán” szavazatot.
+    </FlowHeader>
+  </div>
+
+  return <div className="round-results">
+    <FlowHeader kicker="Egyéni válogatás" title={shortlist.length === 3 ? 'Top 3 film' : 'A te válogatásod'} />
+    {cutoffTied && <p className="result-cutoff-note muted">Azonos szavazatnál a válogatás eredeti sorrendje döntött a listára kerülésről.</p>}
+    <ResultShortlist shortlist={shortlist} metadata={metadata} renderVotes={({ movie }) => <>
+      <p className="result-positive"><strong>{votes[ballots[movie.id]]}</strong></p>
+      <ResultSynopsis synopsis={movie.synopsis} />
+    </>} />
+  </div>
+}
+
+function ResultShortlist({ shortlist, metadata, renderVotes }: {
+  shortlist: RankedMovieResult[]
+  metadata: MovieMetadataById
+  renderVotes: (result: RankedMovieResult) => ReactNode
+}) {
+  return <ol className="result-shortlist" role="list" aria-label="Filmek rangsora">
+    {shortlist.map(entry => <li key={entry.movie.id} value={entry.rank}>
+      <ResultCard result={entry} metadata={metadata[entry.movie.id]}>{renderVotes(entry)}</ResultCard>
+    </li>)}
+  </ol>
+}
+
+function ResultCard({ result, metadata, children }: {
   result: RankedMovieResult
-  completed: number
   metadata?: ProviderMovieMetadata
+  children: ReactNode
 }) {
   const titleId = useId()
   const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null)
-  const { movie, counts, details, rank } = result
+  const { movie, rank } = result
   const posterUrl = metadata?.posterUrl
   return <article className={`result-card${rank === 1 ? ' featured' : ''}`} aria-labelledby={titleId}>
     <p className="result-rank">{rank}. hely</p>
@@ -887,6 +916,13 @@ function SharedResultCard({ result, completed, metadata }: {
         <MovieRating metadata={metadata} />
       </div>
     </div>
+    {children}
+  </article>
+}
+
+function GroupResultVotes({ result, completed }: { result: RankedMovieResult; completed: number }) {
+  const { movie, counts, details } = result
+  return <>
     <p className="result-positive"><strong>{counts.watch + counts.maybe} / {completed}</strong> néző nyitott rá.</p>
     <dl className="result-counts" aria-label="Szavazatok összesítése">
       {voteOptions.map(vote => <div key={vote}><dt>{votes[vote]}</dt><dd>{counts[vote]}</dd></div>)}
@@ -895,7 +931,7 @@ function SharedResultCard({ result, completed, metadata }: {
       <summary aria-label={`Szavazatok részletei – ${movie.title}`}>Szavazatok részletei</summary>
       <ul>{details.map(({ name, vote }, index) => <li key={index}><strong>{name}</strong><span>{votes[vote]}</span></li>)}</ul>
     </details>
-  </article>
+  </>
 }
 
 function RoomInvite({ url }: { url: string }) {
@@ -1121,28 +1157,6 @@ function ResultSynopsis({ synopsis, onToggle }: { synopsis: string; onToggle?: T
     <summary>Miről szól?</summary>
     <p>{synopsis}</p>
   </details>
-}
-
-function SoloResults({ session, metadata }: { session: Session; metadata: MovieMetadataById }) {
-  const sections = ([['watch', 'Megnéznéd'], ['maybe', 'Talán']] as const)
-    .map(([vote, title]) => ({ title, movies: session.movies.filter(movie => session.ballots[movie.id] === vote) }))
-  return <>
-    <FlowHeader kicker="Egyéni válogatás" title="A te válogatásod" />
-    {sections.every(section => !section.movies.length) && <p className="flow-alert">Ebből a válogatásból egyik filmre sem adtál egyértelmű vagy bizonytalan igent. Próbálj ki egy új listát.</p>}
-    {sections.filter(section => section.movies.length > 0).map(section =>
-      <section className="flow-panel" key={section.title}>
-        <h2>{section.title}</h2>
-        <ul className="result-list">{section.movies.map(movie =>
-          <li key={movie.id}>
-            <strong>{movie.title}</strong>
-            <MovieMetadata movie={movie} />
-            <MovieRating metadata={metadata[movie.id]} />
-            <ResultSynopsis synopsis={movie.synopsis} />
-          </li>,
-        )}</ul>
-      </section>,
-    )}
-  </>
 }
 
 createRoot(document.getElementById('root')!).render(<AppErrorBoundary><App /></AppErrorBoundary>)

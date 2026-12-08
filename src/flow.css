@@ -111,7 +111,7 @@
 .invite-row { display: flex; align-items: stretch; gap: 0.5rem; }
 .invite-row > button { flex: none; white-space: nowrap; }
 
-.participant-list, .result-list, .vote-details ul { margin: 0.45rem 0; padding: 0; list-style: none; }
+.participant-list, .vote-details ul { margin: 0.45rem 0; padding: 0; list-style: none; }
 .participant-list li, .vote-details li {
   display: flex;
   align-items: center;
@@ -119,7 +119,7 @@
   min-height: 48px;
 }
 
-.participant-list li, .vote-details li, .result-list li {
+.participant-list li, .vote-details li {
   padding: 0.35rem 0;
   border-bottom: 1px solid var(--section-rule, var(--border));
   overflow-wrap: anywhere;
@@ -318,7 +318,7 @@
 
 .vote-next { width: min(100%, 17rem); }
 
-.shared-results .flow-header { margin-bottom: 0.7rem; }
+.round-results .flow-header { margin-bottom: 0.7rem; }
 .result-summary { max-width: 55ch; margin: 0 0 0.7rem; }
 .result-summary strong { color: var(--text); }
 .result-participant-count, .result-cutoff-note { margin: 0; font-size: 0.875rem; }
@@ -337,6 +337,8 @@
   border: 1px solid var(--border);
   background: var(--surface);
 }
+
+.result-empty .flow-header { margin: 0; }
 
 .result-card.featured {
   background: var(--paper);
@@ -371,7 +373,6 @@
 .result-counts dt, .vote-details li > :last-child { color: var(--section-muted, var(--muted)); font-size: 0.875rem; }
 .result-counts dt, .vote-details li > strong { min-width: 0; overflow-wrap: anywhere; }
 .vote-details li > :last-child { margin-inline-start: auto; text-align: right; }
-.result-list li { padding-top: 0.65rem; }
 .result-synopsis summary { font-size: 0.875rem; }
 .result-synopsis p { max-width: 60ch; margin: 0 0 0.65rem; line-height: 1.5; }
 
