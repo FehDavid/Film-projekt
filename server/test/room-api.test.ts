@@ -50,15 +50,20 @@ test('loads an invite and a solo round without the static AbortSignal methods', 
 
   const movies: Movie[] = Array.from({ length: 10 }, (_, index) => ({
     id: `movie-${index}`, title: `Film ${index}`, year: 2000, duration: 90,
-    genres: ['comedy'], familiarity: 'known', synopsis: '',
+    genres: ['comedy'], familiarity: 'known', synopsis: 'Story',
   }))
   const preference: Preference = { genres: ['comedy'], familiarity: 'any' }
   const signal = new AbortController().signal
+  const metadata = Object.fromEntries(movies.map(({ id }) => [id, {
+    posterUrl: 'https://image.tmdb.org/t/p/w500/poster.jpg', imdbRating: 7,
+  }]))
   context.mock.method(globalThis, 'fetch', async (path: string) =>
-    Response.json(path === '/api/movies/solo-rounds' ? { movies, expanded: false } : lobby))
+    Response.json(path === '/api/movies/solo-rounds' ? { movies, expanded: false, metadata } : lobby))
 
   assert.deepEqual(await getRoom(lobby.code, null, signal), lobby)
   assert.deepEqual((await requestSoloRound(preference, signal))?.movies, movies)
+  delete metadata[movies[0].id]
+  assert.equal(await requestSoloRound(preference, signal), undefined)
 })
 
 test('forwards an already aborted room request and cancels an active one', async (context) => {

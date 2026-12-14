@@ -1,3 +1,4 @@
+import { seedCatalog } from './complete-catalog.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -53,6 +54,7 @@ before(async () => {
     env: { ...process.env, MIGRATION_DATABASE_URL: migrationUrl, DATABASE_URL: runtimeUrl, DATABASE_SSL_CA: '' },
   })
   admin = new Pool({ connectionString: migrationUrl })
+  await admin.query(seedCatalog)
   pool = new Pool({ connectionString: runtimeUrl })
   rooms = new Rooms(pool, 'http://127.0.0.1:5173', () => {}, {
     enqueue: async () => metadataWorkQueued, list: async () => ({}), wake: () => { metadataWakes++ },

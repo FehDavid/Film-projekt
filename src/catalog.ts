@@ -1,5 +1,5 @@
 import { catalogHybridIds } from '../shared/catalog-editorial.js'
-import { bundledMovieImdbId, isSelectableCatalogMovie } from '../shared/movie-catalog-policy.js'
+import { firstCatalogYear, bundledMovieImdbId, isSelectableCatalogMovie } from '../shared/movie-catalog-policy.js'
 import { roundSize, type Genre, type Movie, type MovieSelection, type Preference } from './movie-types.js'
 
 export { genres, roundSize } from './movie-types.js'
@@ -89,7 +89,7 @@ export const bundledCatalog: readonly Movie[] = (['known', 'hidden'] as const).f
 
 export const catalog = bundledCatalog.filter(({ id, year, duration }) => {
   const imdbId = bundledMovieImdbId(id)
-  return imdbId !== undefined && isSelectableCatalogMovie(year, imdbId, duration)
+  return year >= firstCatalogYear && imdbId !== undefined && isSelectableCatalogMovie(year, imdbId, duration)
 })
 
 type SelectionCandidate = Movie & { imdbId?: string }

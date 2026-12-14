@@ -76,6 +76,13 @@ async function inTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>
   }
 }
 
+export function reserveMetadataLookup(pool: Pool) {
+  return inTransaction(pool, async db => {
+    await db.query('SELECT 1 FROM film_app.reeldb_request_gate WHERE singleton FOR UPDATE')
+    return reserveReelDbRequest(db)
+  })
+}
+
 export async function previewMissingMovieMetadata(
   pool: Pool, ids: readonly string[], apiKey: string, fetcher: typeof fetch = fetch,
 ) {
@@ -100,10 +107,7 @@ export async function previewMissingMovieMetadata(
       continue
     }
 
-    const waitMs = await inTransaction(pool, async db => {
-      await db.query('SELECT 1 FROM film_app.reeldb_request_gate WHERE singleton FOR UPDATE')
-      return reserveReelDbRequest(db)
-    })
+    const waitMs = await reserveMetadataLookup(pool)
     if (waitMs > 0) {
       entry.outcome = 'quota-blocked'
       entry.waitMs = waitMs

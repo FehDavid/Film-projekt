@@ -1,6 +1,6 @@
 import { catalogHybridIds, catalogNonFeatureIds, catalogOverrides } from '../../shared/catalog-editorial.js'
 import { catalogExclusions } from '../../shared/catalog-exclusions.js'
-import { isSelectableCatalogMovie, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
+import { firstCatalogYear, isSelectableCatalogMovie, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
 import { bundledCatalog, genres, type Genre, type Movie } from '../../src/catalog.js'
 import { catalogMovieIds } from './movie-imdb-ids.js'
 
@@ -48,6 +48,7 @@ export interface CatalogImportMovie extends Omit<Movie, 'duration' | 'synopsis'>
 
 export interface CatalogSelectionOptions {
   addOnly?: boolean
+  uniqueTitleYears?: boolean
 }
 
 type Candidate = Omit<CatalogImportMovie, 'familiarity'> & {
@@ -313,7 +314,7 @@ export function selectCatalogMovies(
   lastYear = new Date().getUTCFullYear(),
   existing: readonly CatalogImportMovie[] = [],
   animatedImdbIds: ReadonlySet<string> = new Set(),
-  { addOnly = false }: CatalogSelectionOptions = {},
+  { addOnly = false, uniqueTitleYears = false }: CatalogSelectionOptions = {},
 ) {
   const imdbById = new Map(catalogMovieIds(bundledCatalog))
   const bundled = bundledCatalog.map((movie): CatalogImportMovie => {
@@ -321,10 +322,11 @@ export function selectCatalogMovies(
     if (!imdbId || !imdbPattern.test(imdbId)) throw new Error(`Invalid bundled IMDb ID for ${movie.id}.`)
     return { ...movie, imdbId }
   })
-  const stored = [...existing, ...bundled]
-  const storedByImdb = new Map([...bundled, ...existing].map(movie => [movie.imdbId, movie]))
+  const defaults = bundled.filter(movie => movie.year >= firstCatalogYear)
+  const stored = [...existing, ...defaults]
+  const storedByImdb = new Map([...defaults, ...existing].map(movie => [movie.imdbId, movie]))
   const reservedIds = new Map(existing.map(movie => [movie.id, movie.imdbId]))
-  const { earliestYears, sourceDurations, excludedIds, entitiesByImdbId, archivedAliases } = readSourceEvidence(bindings, stored, addOnly)
+  const { earliestYears, sourceDurations, excludedIds, entitiesByImdbId, archivedAliases } = readSourceEvidence(bindings, [...existing, ...bundled], addOnly)
   const movieIds = new Set<string>()
   const imdbIds = new Set<string>()
   const entityIds = new Set<string>()
@@ -372,6 +374,7 @@ export function selectCatalogMovies(
     if (movieIds.has(id) || (reservedIds.has(id) && reservedIds.get(id) !== imdbId)) return []
     const override = catalogOverrides[imdbId]
     const year = override?.year ?? earliestYears.get(imdbId) ?? candidate.year
+    if (year < firstCatalogYear && candidate.year !== year) return []
     const duration = override?.duration ?? sourceDurations.get(imdbId) ?? candidate.duration
     return isEligible(imdbId, year, duration)
       ? [{ ...candidate, id, year, duration, synopsis: candidate.synopsis ?? saved?.synopsis ?? null }]
@@ -384,6 +387,15 @@ export function selectCatalogMovies(
     candidate.genres = correctedGenres(candidate.genres, candidate.imdbId)
   }
 
-  fillAcrossGenres(classifyCandidates(candidates), movies, target)
-  return { movies, retainedCount, uniqueCandidates: candidates.length }
+  const titleYear = ({ title, year }: CatalogImportMovie | Candidate) =>
+    year + ':' + title.normalize('NFC').toLocaleLowerCase('hu').trim().replace(/\s+/g, ' ')
+  const taken = new Set(uniqueTitleYears ? existing.map(titleYear) : [])
+  const eligible = uniqueTitleYears ? candidates.filter(movie => {
+    const key = titleYear(movie)
+    if (taken.has(key)) return false
+    taken.add(key)
+    return true
+  }) : candidates
+  fillAcrossGenres(classifyCandidates(eligible), movies, target)
+  return { movies, retainedCount, uniqueCandidates: eligible.length }
 }

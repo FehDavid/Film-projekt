@@ -76,7 +76,9 @@ async function main(): Promise<void> {
   const pool = makePool(databaseUrl, connection)
   try {
     const before = await readMovieCatalog(pool)
-    const target = addCount === null ? catalogTarget : before.filter(movie => movie.catalogActive !== false).length + addCount
+    const activeCount = before.filter(movie => movie.catalogActive !== false).length
+    const target = addCount === null ? catalogTarget : activeCount + addCount
+    if (target < activeCount) throw new Error('Full refresh would shrink the active catalog.')
     if (!Number.isSafeInteger(target)) throw new Error('The requested catalog size is too large.')
     const snapshot: ReviewedSnapshot = saved ?? await fetchCatalogSnapshot(target, before, options)
     for (const failed of snapshot.failedPages) console.warn(`Wikidata request failed: ${failed}.`)

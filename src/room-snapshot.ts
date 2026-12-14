@@ -5,7 +5,7 @@ import { votes } from './results'
 const roomStages = new Set<unknown>(['lobby', 'genres', 'movies', 'closed'] satisfies RoomStage[])
 const roomCodes = new Set<unknown>([
   'AUTH_REQUIRED', 'INVALID_INPUT', 'ROOM_NOT_FOUND', 'ROOM_FULL', 'ROOM_STARTED', 'ROOM_CHANGED', 'HOST_ONLY',
-  'NOT_ENOUGH_PARTICIPANTS', 'PREFERENCES_LOCKED', 'PARTICIPANT_REMOVED',
+  'NOT_ENOUGH_MOVIES', 'NOT_ENOUGH_PARTICIPANTS', 'PREFERENCES_LOCKED', 'PARTICIPANT_REMOVED',
   'PARTICIPANT_NOT_REMOVABLE', 'VOTING_NOT_OPEN', 'MOVIE_NOT_IN_ROUND', 'VOTE_OUT_OF_ORDER', 'VOTE_CONFLICT',
   'TOKEN_CONFLICT', 'RATE_LIMITED', 'SERVICE_UNAVAILABLE',
 ] satisfies RoomErrorCode[])

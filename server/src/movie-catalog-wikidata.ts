@@ -1,5 +1,5 @@
 import { catalogHybridIds, catalogOverrides } from '../../shared/catalog-editorial.js'
-import { bundledMovieImdbId, catalogTarget, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
+import { bundledMovieImdbId, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
 import { catalogCoverage, firstCatalogYear, selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type CatalogSelectionOptions, type WikidataBinding } from './movie-catalog-import.js'
 
 export const wikidataEndpoint = 'https://query-next.wikidata.org/sparql'
@@ -12,7 +12,7 @@ const minimumAnimationBatchSize = 25
 const queryTimeoutMs = 15_000
 const imdbPattern = /^tt\d{7,62}$/
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
-const nonFeatureClasses = [
+export const nonFeatureClasses = [
   'Q24862', // short film
   'Q5398426', // television series
   'Q3464665', // television season
@@ -23,7 +23,7 @@ const nonFeatureClasses = [
   'Q430525', // concert film
 ]
 
-const filmRuntime = `
+export const filmRuntime = `
   ?film p:P2047 ?durationStatement.
   ?durationStatement a wikibase:BestRank; psn:P2047 ?runtime.
   ?runtime wikibase:quantityUnit wd:Q11574; wikibase:quantityAmount ?seconds.
@@ -152,13 +152,13 @@ SELECT DISTINCT ?imdb WHERE {
 
 class RateLimitError extends Error {}
 
-class QueryError extends Error {
+export class QueryError extends Error {
   constructor(message: string, readonly splittable: boolean) {
     super(message)
   }
 }
 
-async function loadBindings(query: string, method: 'GET' | 'POST'): Promise<WikidataBinding[]> {
+export async function loadBindings(query: string, method: 'GET' | 'POST'): Promise<WikidataBinding[]> {
   const url = new URL(wikidataEndpoint)
   const params = new URLSearchParams({ query, format: 'json', timeout: '13s' })
   if (method === 'GET') url.search = params.toString()
@@ -175,14 +175,17 @@ async function loadBindings(query: string, method: 'GET' | 'POST'): Promise<Wiki
         signal: AbortSignal.timeout(queryTimeoutMs),
       })
       if (response.ok) {
-        const payload = await response.json() as { results?: { bindings?: WikidataBinding[] } }
+        const payload = await response.json() as { results?: { bindings?: WikidataBinding[] }; meta?: { 'result-size-total'?: number } }
         if (!Array.isArray(payload.results?.bindings)) throw new Error('Missing SPARQL bindings')
+        const total = payload.meta?.['result-size-total']
+        if (total !== undefined && total > payload.results.bindings.length) throw new Error('Incomplete SPARQL response')
         return payload.results.bindings
       }
       const status = response.status
       failure = new QueryError(`HTTP ${status}`, [408, 413, 414, 504].includes(status))
       const retryAfter = response.headers.get('retry-after')
       await response.body?.cancel()
+      if (status === 429 && attempt > 0) throw new RateLimitError(failure.message)
       if (status === 429 && retryAfter) {
         const seconds = Number(retryAfter)
         const wait = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now()
@@ -363,7 +366,8 @@ export async function fetchCatalogSnapshot(
     const { movies, retainedCount } = selectCatalogMovies(
       catalogBindingsWithReleaseEvidence(snapshot), target, lastYear, existing, new Set(snapshot.animatedImdbIds), options,
     )
-    const insufficient = target < catalogTarget && !options.addOnly ? [] : catalogCoverage(movies).filter(
+    const checkCoverage = options.addOnly || target >= minimumGenreCoverage * Object.keys(wikidataGenres).length
+    const insufficient = !checkCoverage ? [] : catalogCoverage(movies).filter(
       ({ total, known, hidden }) => total < minimumGenreCoverage || !known || !hidden,
     )
     if (movies.length >= target && !insufficient.length) break

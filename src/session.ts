@@ -71,12 +71,7 @@ export function saveSession(session: Session | null) {
 }
 
 export async function beginVoting(session: Session, offset = session.offset, selection?: MovieSelection): Promise<Session> {
-  if (!selection) {
-    const { selectMovies } = await import('./catalog.js')
-    const preference = { ...session.preference, familiarity: session.preference.familiarity ?? 'any' }
-    const previousIds = session.stage === 'results' ? session.movies.map(movie => movie.id) : []
-    selection = selectMovies([preference], offset, undefined, previousIds)
-  }
+  if (!selection) throw new Error('Selection unavailable')
   const { movies, expanded, metadata } = selection
   return { ...session, movies, expanded, metadata, offset, stage: 'voting', ballots: {} }
 }

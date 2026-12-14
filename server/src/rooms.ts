@@ -1,8 +1,8 @@
 import { randomBytes, randomInt } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { bundledMovieImdbId, firstCatalogYear, isSelectableCatalogMovie, minimumFeatureMinutes } from '../../shared/movie-catalog-policy.js'
+import { letterboxdYears, firstCatalogYear, minimumFeatureMinutes } from '../../shared/movie-catalog-policy.js'
 import type { RoomSnapshot, RoomStage, RoundSnapshot, StartRoomRequest } from '../../shared/rooms.js'
-import { catalog, roundSize, selectMovies } from '../../src/catalog.js'
+import { roundSize, selectMovies } from '../../src/catalog.js'
 import type { Movie, MovieSelection, Preference } from '../../src/catalog.js'
 import { getResults } from '../../src/results.js'
 import type { Ballot, Vote } from '../../src/results.js'
@@ -43,10 +43,7 @@ const MAINTENANCE_BATCH_SIZE = 25
 const RETENTION_MAX_BATCHES = 5
 const RETENTION_BUDGET_MS = 5_000
 
-const bundledCandidates = catalog.flatMap((movie): CatalogCandidate[] => {
-  const imdbId = bundledMovieImdbId(movie.id)
-  return imdbId ? [{ ...movie, imdbId }] : []
-})
+const classicIds = [...letterboxdYears].filter(([, year]) => year < firstCatalogYear).map(([id]) => id)
 
 export class Rooms {
   constructor(
@@ -597,38 +594,24 @@ export class Rooms {
     preferences: Preference[],
     excludeMovieIds: readonly string[] = [],
   ): Promise<MovieSelection> {
-    // Include bundled identities so fallback respects the same catalog snapshot.
-    const { rows } = await db.query<CatalogCandidate & { catalogActive: boolean }>(`SELECT id, imdb_id AS "imdbId",
-      title, year, duration, genres, familiarity, '' AS synopsis, catalog_active AS "catalogActive"
-      FROM film_app.movie_catalog
-      WHERE (catalog_active AND year >= $1 AND duration >= $2)
-        OR id = ANY($3::text[]) OR imdb_id = ANY($4::text[])
-      ORDER BY id`, [
-      firstCatalogYear, minimumFeatureMinutes, bundledCandidates.map(movie => movie.id), bundledCandidates.map(movie => movie.imdbId),
-    ])
-    const candidates: CatalogCandidate[] = []
-    const unavailable = new Set<string>()
-    for (const { catalogActive, ...movie } of rows) {
-      if (catalogActive && isSelectableCatalogMovie(movie.year, movie.imdbId, movie.duration)) {
-        candidates.push(movie)
-      } else {
-        unavailable.add(movie.id)
-        unavailable.add(movie.imdbId)
-      }
-    }
-    const offset = randomInt(2 ** 30)
-    const fromDatabase = selectMovies(preferences, offset, candidates, excludeMovieIds)
-    if (fromDatabase.movies.length === roundSize) {
-      const { rows: synopses } = await db.query<{ id: string; synopsis: string }>(
-        `SELECT id, coalesce(synopsis, '') AS synopsis FROM film_app.movie_catalog WHERE id = ANY($1::text[])`,
-        [fromDatabase.movies.map(movie => movie.id)],
-      )
-      const byId = new Map(synopses.map(({ id, synopsis }) => [id, synopsis]))
-      return { ...fromDatabase, movies: fromDatabase.movies.map(movie => ({ ...movie, synopsis: byId.get(movie.id) ?? '' })) }
-    }
-    const fallback = bundledCandidates.filter(({ id, imdbId }) => !unavailable.has(id) && !unavailable.has(imdbId))
-    const selection = selectMovies(preferences, offset, fallback, excludeMovieIds)
-    if (selection.movies.length !== roundSize) throw new RoomError('SERVICE_UNAVAILABLE')
+    const complete = `FROM film_app.movie_catalog c
+      JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
+      WHERE c.catalog_active AND (c.year >= $1 OR c.imdb_id = ANY($2::text[])) AND c.duration >= $3
+        AND c.title ~ '[^[:space:]]' AND c.synopsis ~ '[^[:space:]]'
+        AND length(c.imdb_id) <= 64 AND m.poster_url IS NOT NULL AND m.imdb_rating BETWEEN 1 AND 10`
+    const args = [firstCatalogYear, classicIds, minimumFeatureMinutes]
+    const { rows } = await db.query<CatalogCandidate>(`SELECT c.id, c.imdb_id AS "imdbId",
+      c.title, c.year, c.duration, c.genres, c.familiarity, '' AS synopsis ${complete} ORDER BY c.id`, args)
+    const selection = selectMovies(preferences, randomInt(2 ** 30), rows, excludeMovieIds)
+    if (selection.movies.length !== roundSize) throw new RoomError('NOT_ENOUGH_MOVIES')
+
+    const { rows: details } = await db.query<{ id: string; synopsis: string }>(
+      `SELECT c.id, c.synopsis ${complete} AND c.id = ANY($4::text[])`,
+      [...args, selection.movies.map(movie => movie.id)],
+    )
+    if (details.length !== roundSize) throw new RoomError('NOT_ENOUGH_MOVIES')
+    const descriptions = new Map(details.map(movie => [movie.id, movie.synopsis]))
+    for (const movie of selection.movies) movie.synopsis = descriptions.get(movie.id)!
     return selection
   }
 

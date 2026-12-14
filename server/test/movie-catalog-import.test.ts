@@ -125,6 +125,16 @@ test('excludes pre-1990 titles from the bundled fallback', () => {
   }
 })
 
+test('admits only ranked classics with the correct year and runtime', async () => {
+  const { letterboxdYears, isSelectableCatalogMovie } = await import('../../shared/movie-catalog-policy.js')
+  assert.equal(letterboxdYears.size, 500)
+  assert.equal([...letterboxdYears.values()].filter(year => year < 1990).length, 42)
+  assert.equal(isSelectableCatalogMovie(1979, 'tt0078748', 117), true)
+  assert.equal(isSelectableCatalogMovie(1979, 'tt0078748', 59), false)
+  assert.equal(isSelectableCatalogMovie(1980, 'tt0078748', 117), false)
+  assert.equal(isSelectableCatalogMovie(1979, 'tt999999999', 117), false)
+})
+
 test('accepts a 1990 premiere and rejects pre-1990 evidence even through another IMDb ID', () => {
   const { movies, uniqueCandidates } = selectCatalogMovies([
     { ...film(201, 'tt12345701', 70), year: { value: '1990' } },

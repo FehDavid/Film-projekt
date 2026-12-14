@@ -28,6 +28,7 @@ const familiarityLabels: Record<Familiarity, string> = {
 }
 const familiarityOptions = Object.entries(familiarityLabels) as [Familiarity, string][]
 const roomErrors: Record<RoomErrorCode, string> = {
+  NOT_ENOUGH_MOVIES: 'Most nincs tíz választható film teljes adatlappal. Próbáld újra később.',
   AUTH_REQUIRED: 'A szobakapcsolat lejárt. Nyisd meg újra a meghívót.',
   INVALID_INPUT: 'Adj meg egy 1–24 karakteres becenevet.',
   ROOM_NOT_FOUND: 'A szoba nem található. Ellenőrizd a meghívó linkjét.',
@@ -180,6 +181,7 @@ function FilmFlow({ session, update, home }: FlowProps) {
   const { stage, movies, ballots, expanded, preference, offset } = session
   const [selecting, setSelecting] = useState(false)
   const [selectionFailed, setSelectionFailed] = useState(false)
+  const [insufficient, setInsufficient] = useState(false)
   const selectionRequest = useRef<AbortController | null>(null)
   const currentIndex = Object.keys(ballots).length
   const { familiarity } = preference
@@ -219,8 +221,11 @@ function FilmFlow({ session, update, home }: FlowProps) {
       if (!request.signal.aborted) {
         update(current => current === session ? next : current)
       }
-    } catch {
-      if (!request.signal.aborted) setSelectionFailed(true)
+    } catch (error) {
+      if (!request.signal.aborted) {
+        setInsufficient(error instanceof Error && error.message === 'NOT_ENOUGH_MOVIES')
+        setSelectionFailed(true)
+      }
     } finally {
       if (selectionRequest.current === request) {
         selectionRequest.current = null
@@ -270,7 +275,7 @@ function FilmFlow({ session, update, home }: FlowProps) {
         </button>
       </div>
     </>}
-    {selectionFailed && <p className="flow-alert" role="alert">Nem sikerült összeállítani a válogatást. Próbáld újra.</p>}
+    {selectionFailed && <p className="flow-alert" role="alert">{insufficient ? roomErrors.NOT_ENOUGH_MOVIES : 'Nem sikerült összeállítani a válogatást. Próbáld újra.'}</p>}
   </main>
 }
 

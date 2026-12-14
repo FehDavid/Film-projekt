@@ -49,6 +49,18 @@ export const catalogHybridIds: ReadonlySet<string> = new Set([
 ])
 
 export const catalogOverrides: Readonly<Record<string, CatalogOverride>> = {
+  tt0167260: {
+    duration: 201,
+    source: 'https://winteriscoming.net/2022/07/21/how-long-lord-of-the-rings-trilogy/',
+  },
+  tt0167261: {
+    duration: 179,
+    source: 'https://winteriscoming.net/2022/07/21/how-long-lord-of-the-rings-trilogy/',
+  },
+  tt0246578: {
+    duration: 114,
+    source: 'https://hifi-writer.com/he/bdreviews/donniedarko.htm',
+  },
   tt0099371: {
     genres: ['action', 'drama'],
     source: 'https://www.paramount.com/movies/days-of-thunder',
@@ -309,6 +321,18 @@ export const catalogOverrides: Readonly<Record<string, CatalogOverride>> = {
   tt12078990: {
     duration: 57,
     source: 'https://www.classification.gov.au/titles/money-heist-phenomenon',
+  },
+  tt2975590: {
+    duration: 152,
+    source: 'https://www.bbfc.co.uk/release/batman-v-superman-dawn-of-justice-q29sbgvjdglvbjpwwc00mzewmzc',
+  },
+  tt0903624: {
+    duration: 169,
+    source: 'https://en.wikipedia.org/wiki/The_Hobbit_%28film_series%29',
+  },
+  tt12133722: {
+    duration: 85,
+    source: 'https://www.commonsensemedia.org/movie-reviews/have-a-good-trip-adventures-in-psychedelics',
   },
   tt1240899: {
     genres: ['adventure', 'documentary'],

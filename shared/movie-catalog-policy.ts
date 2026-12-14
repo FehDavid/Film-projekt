@@ -1,10 +1,13 @@
 ﻿import { catalogNonFeatureIds } from './catalog-editorial.js'
 import { catalogExclusions } from './catalog-exclusions.js'
 
+import rankedYears from './letterboxd-500.json' with { type: 'json' }
+
+export const letterboxdYears = new Map(Object.entries(rankedYears))
 export const firstCatalogYear = 1990
 export const minimumFeatureMinutes = 60
 export const minimumGenreCoverage = 150
-export const catalogTarget = 2000
+export const catalogTarget = 5000
 
 // IMDb title IDs for the exact releases in the local catalog.
 const imdbIdByMovie: Readonly<Record<string, string>> = {
@@ -75,7 +78,8 @@ export function bundledMovieImdbId(id: string): string | undefined {
 }
 
 export function isCatalogMovieEligible(year: number, imdbId: string): boolean {
-  return Number.isInteger(year) && year >= firstCatalogYear && !Object.hasOwn(catalogExclusions, imdbId)
+  const listed = letterboxdYears.get(imdbId)
+  return Number.isInteger(year) && (listed !== undefined && listed < firstCatalogYear ? listed === year : year >= firstCatalogYear) && !Object.hasOwn(catalogExclusions, imdbId)
 }
 
 export function isFeatureRuntime(duration: number | null): boolean {

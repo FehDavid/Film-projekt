@@ -2,6 +2,14 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { beginVoting, loadSession, newSession, saveSession } from '../../src/session.js'
 
+import { catalog } from '../../src/catalog.js'
+
+const legacyRound = { movies: catalog.slice(0, 10), expanded: false }
+
+test('network failure cannot start a local fallback round', async () => {
+  await assert.rejects(beginVoting(newSession()), /unavailable/)
+})
+
 function mockSessionStorage() {
   const data = new Map<string, string>()
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
@@ -25,7 +33,7 @@ test('resume a saved fallback round without newer optional metadata', async cont
   context.after(mockSessionStorage())
   const initial = newSession()
   initial.preference = { genres: ['comedy'], familiarity: 'any' }
-  const round = await beginVoting(initial)
+  const round = await beginVoting(initial, 0, legacyRound)
   const { metadata: _metadata, ...saved } = { ...round, ballots: { [round.movies[0].id]: 'watch' as const } }
   saveSession(saved)
   assert.deepEqual(loadSession(), saved)
@@ -62,7 +70,7 @@ test('resume a frozen browser round containing a film with an unknown runtime', 
   context.after(mockSessionStorage())
   const initial = newSession()
   initial.preference = { genres: ['comedy'], familiarity: 'any' }
-  const round = await beginVoting(initial)
+  const round = await beginVoting(initial, 0, legacyRound)
   const { metadata: _metadata, ...saved } = { ...round, movies: round.movies.map(movie => ({ ...movie, duration: null })) }
   saveSession(saved)
   assert.deepEqual(loadSession(), saved)

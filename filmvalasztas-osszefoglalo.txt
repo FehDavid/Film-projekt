@@ -1,0 +1,57 @@
+Ma nálam film – Hogyan működik az oldal?
+
+A Ma nálam film két lépésben segít filmet választani. Először a megadott
+ízlés alapján összeállít egy tízes listát, utána a szavazatokból legfeljebb
+három filmet ajánl.
+
+Hogyan működik a filmválasztás?
+
+1. Beállítások
+   Kiválasztasz 1–3 műfajt, majd megadod, hogy ismert, kevésbé ismert vagy
+   mindkétféle film jöhet. Egyéni módban a böngésző megjegyzi, hol tartasz.
+   Társas módban a házigazda meghívót küld és elindítja a kört. Miután
+   minden aktív résztvevő megadta a preferenciáit, mindenki ugyanazt
+   a tíz filmet kapja, ugyanabban a sorrendben.
+   Kódhelyek – src/main.tsx:179, server/src/rooms.ts:573
+
+2. Válogatás
+   A program előnyben részesíti a több ember által kért műfajokat. Ahogy
+   egy műfajból bekerülnek filmek, csökken a súlya, így a többi kért műfaj
+   is esélyt kap. Az ismertségi arányt a válaszokból számolja. Ha mindenki
+   a „Jöhet mindkettő” opciót választja, a cél 5 ismert és 5 kevésbé ismert
+   film. Ha kevés a megfelelő cím, a program bővíti a keresést.
+   Kódhely – src/catalog.ts:97
+
+3. Szavazás és eredmény
+   Egyesével szavazol a filmekre. A sorrendet a „Megnézném” + „Talán”
+   szavazatok összege adja. Egyenlőségnél a több „Megnézném” dönt. Csak
+   olyan film kerül az ajánlásba, amelyik legalább az egyikből kapott
+   szavazatot. Társas módban az eredmény akkor jelenik meg, amikor minden
+   aktív résztvevő végzett.
+   Kódhelyek – src/results.ts:34, server/src/rooms.ts:703
+
+Melyik fájlban mit találsz?
+
+- src/main.tsx
+  A React-felület. Kezdőlap, műfajválasztó, társas szoba, filmkártyák
+  és eredményképernyő.
+
+- src/styles.css és src/flow.css
+  Az oldal és a játék képernyőinek megjelenése.
+
+- src/session.ts és src/room-updates.ts
+  Az egyéni haladás mentése a böngészőben, illetve a társas szoba
+  automatikus frissítése.
+
+- src/catalog.ts és src/results.ts
+  A beépített tartalék filmkatalógus és a tízes lista összeállítása,
+  illetve a végső rangsorolás.
+
+- server/src/rooms.ts és server/src/movie-metadata.ts
+  A szerver kezeli a szobákat és a szavazatokat, a bővített katalógust
+  PostgreSQL-ből olvassa, a posztereket és IMDb-pontszámokat ReelDB-ből
+  pótolja.
+
+- server/.env és deploy/README.md
+  A szerver helyi beállításai és kulcsai, illetve az éles telepítés
+  útmutatója.

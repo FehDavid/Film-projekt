@@ -19,6 +19,8 @@ Az egyéni szavazás a `npm run dev` paranccsal a helyi tartalék katalógusról
 
 ## A magyar filmes katalógus betöltése
 
+Az [5000 filmes bővítés ütemterve és állapota](docs/katalogus-5000/README.md) külön követhető. A bővítéshez az ott leírt folyamatot használd. Az alábbi teljes frissítés azonnal megváltoztathatja az aktív kínálatot.
+
 1. Futtasd az `npm.cmd run db:migrate` parancsot a katalógustáblák létrehozásához.
 2. Mentsd el a Wikidata-exportot egy ideiglenes fájlba. A próbaimport olvasási joggal összeveti az exportot a jelenlegi katalógussal. A mentett előnézetben láthatók az új és archiválandó címek, a meglévő mezők javításai és a műfaji lefedettség. [Wikidata adatexport](https://www.wikidata.org/wiki/Help:Data_access)
 

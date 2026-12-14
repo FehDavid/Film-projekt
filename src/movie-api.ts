@@ -32,15 +32,23 @@ export async function requestSoloRound(
         signal: deadline.signal,
       })
       if (response.status === 502 || response.status === 504) continue
+      if (response.status === 409) throw new Error('NOT_ENOUGH_MOVIES')
       if (!response.ok) return
 
       const data: unknown = await response.json()
       if (!isRecord(data) || typeof data.expanded !== 'boolean' || !Array.isArray(data.movies)
         || data.movies.length !== roundSize || !data.movies.every(isMovie)
         || new Set(data.movies.map(movie => movie.id)).size !== roundSize) return
-      return { movies: data.movies, expanded: data.expanded,
-        metadata: isRecord(data.metadata) ? readMetadata(data.metadata, data.movies.map(movie => movie.id)) : undefined }
-    } catch {
+      if (!isRecord(data.metadata)) return
+      const metadata = readMetadata(data.metadata, data.movies.map(movie => movie.id))
+      if (!data.movies.every(movie => {
+        const entry = metadata[movie.id]
+        return movie.synopsis.trim() && entry?.posterUrl?.startsWith('https://')
+          && entry.imdbRating !== null && entry.imdbRating >= 1 && entry.imdbRating <= 10
+      })) return
+      return { movies: data.movies, expanded: data.expanded, metadata }
+    } catch (error) {
+      if (error instanceof Error && error.message === 'NOT_ENOUGH_MOVIES') throw error
       // Retry with the same round request ID after an interrupted connection.
     } finally {
       deadline.clear()
