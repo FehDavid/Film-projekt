@@ -49,6 +49,14 @@ export const catalogHybridIds: ReadonlySet<string> = new Set([
 ])
 
 export const catalogOverrides: Readonly<Record<string, CatalogOverride>> = {
+  tt12216968: {
+    year: 2020,
+    source: 'https://www.imdb.com/title/tt12216968/',
+  },
+  tt5815434: {
+    title: 'Ukonvaaja',
+    source: 'https://www.imdb.com/title/tt5815434/',
+  },
   tt0167260: {
     duration: 201,
     source: 'https://winteriscoming.net/2022/07/21/how-long-lord-of-the-rings-trilogy/',

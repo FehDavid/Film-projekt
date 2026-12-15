@@ -13,9 +13,9 @@ A jelenlegi 1994 aktív filmből 1991-et tartunk meg. A 3006 új cím és a hár
 | 4 | Filmgyűjtés | 3605 jelölt |
 | 4.1 | Letterboxd TOP 500 | 302 aktív, 198 kiemelt jelölt |
 | 5 | Szűrés és besorolás | Folyamatban |
-| 6 | Poszterek és értékelések | 2500/3009 előkészítve |
-| 7 | Excel-fájlok | 2/3 |
-| 8 | Magyar leírások | 0/3009 |
+| 6 | Poszterek és értékelések | 3004/3009 előkészítve |
+| 7 | Excel-fájlok | 3/3 fő fájl kész |
+| 8 | Magyar leírások | 2000/3009 helyben beolvasva |
 | 9 | Éles import | Várakozik |
 | 10 | Tesztelés és optimalizálás | Tervezett |
 
@@ -128,18 +128,23 @@ A `status` az aktuális kulcs utolsó naplózott keretét és a mérés UTC-idő
 
 | Elkészült | Fájl | Film | Visszaellenőrizve |
 |---|---|---:|---|
-| Igen | Filmest-filmleirasok-01.xlsx | 1000 | 0 |
-| Igen | Filmest-filmleirasok-02.xlsx | 1000 | 0 |
-| Nem | Filmest-filmleirasok-03.xlsx | 1004 | 0 |
+| Igen | Filmest-filmleirasok-01.xlsx | 1000 | 1000 |
+| Igen | Filmest-filmleirasok-02.xlsx | 1000 | 1000 |
+| Igen | Filmest-filmleirasok-03.xlsx | 1004 | 0 |
 
 - [x] 2026. december 14. – A harmadik Excel első 500 lekéréséből 488 film átment az ellenőrzésen (245 ismert, 243 kevésbé ismert). Tíz játékidő-eltérést, egy műfaji eltérést és egy hiányos vagy sikertelen találatot félretettünk. Mind a 99 teszt sikerült, az első két fájl és a 2000 soros mentett lista változatlan maradt. A ReelDB magyar idő szerint 23:37-kor 273/1000 szabad kérést jelzett.
 - [x] 2026. december 14. – Elkészült a harmadik Excel 500 filmes előzetese (250 ismert és 250 kevésbé ismert film). A 13 új lekérésből 12 filmet elfogadtunk, egyet játékidő-eltérés miatt félretettünk. A ReelDB 23:40-kor magyar idő szerint 260/1000 szabad kérést jelzett. Mind az 500 sort és hivatkozást ellenőriztük, a megnyitást és szerkesztést Excelben teszteltük. Ha az előzetesben készülnek leírások, azokat IMDb-azonosító szerint kell átvinni a végleges fájlba.
-- [ ] A harmadik Excelhez még 504 film kell. Az öt külön kezelt címmel együtt összesen 204 ismert és 305 kevésbé ismert filmet kell még kiválasztani.
+- [x] 2026. december 15. – Elkészült a harmadik Excel 1004 filmmel (452 ismert, 552 kevésbé ismert). Az előzetes első 500 sora változatlan sorrendben szerepel. Az 528 lekérésből 504 új film ment át az ellenőrzésen, 17 játékidő-eltérést, 6 műfaji eltérést és 1 hiányos vagy sikertelen találatot félretettünk. A ReelDB magyar idő szerint 11:58-kor 471/1000 szabad kérést jelzett. Mind a 100 teszt sikerült. A fájlt Microsoft Excelben megnyitottuk, a szerkesztést és az 1004 IMDb-hivatkozást ellenőriztük. A magyar leírásokhoz a végleges fájlt használjuk.
+- [ ] A külön fájlhoz még 2 ismert és 3 kevésbé ismert film szükséges, a három cserénél a műfaji egyezést is ellenőrizzük.
 
 - [x] 2026. december 14. – Elkészült a második Excel 492 ismert és 508 kevésbé ismert filmmel. Az utolsó 226 lekérésből 217 adatlapot fogadtunk el. A ReelDB magyar idő szerint 23:22-kor 773/1000 szabad kérést jelzett. Az első fájl változatlan maradt. A második fájl 1000 sorát és IMDb-hivatkozását visszaellenőriztük, a megnyitást és a szerkesztést Microsoft Excelben teszteltük. Mind a 99 teszt sikerült.
 
 - [x] Az első fájl elkészült az `outputs/catalog-5000/` mappában. Mind az 1000 címet, évszámot, IMDb-azonosítót és hivatkozást visszaellenőriztük. A leírásokhoz az 1000 soros fájlt használjuk, mert a 866 soros előzeteshez képest a 831. filmtől változott a sorrend.
 - [ ] A Filmcím, Év és IMDb-azonosító oszlop maradjon változatlan. A sárga Magyar leírás mezőbe a tulajdonos ír filmenként 1–2 rövid, spoilermentes mondatot. Nincs gépi szöveggenerálás.
+- [x] 2026. december 15. – Az első visszaküldött fájl 1000 sora technikailag érvényes. A tartalmi mintavétel elcsúszott szövegeket mutatott. Az eredeti fájl megmaradt. A helyi munkapéldányban 64 leírást egy sorral lejjebb helyeztünk ellenőrzésre (941–1004). A javítási lista az eredeti szövegeket is tartalmazza. Mindkét munkafüzet megnyílt Excelben, és mind az öt export- és importteszt sikerült.
+- [x] 2026. december 15. – Az első javított fájl 1000 leírását IMDb-azonosító alapján beolvastuk a helyi `outputs/catalog-5000/descriptions.json` állományba. A négy pótlás elkészült, mind a 64 áthelyezett szöveg frissült. A D843 (`tt0150218`) a tulajdonos kérésére változatlan maradt, ismert tartalmi kivételként. A tartalmat mintavétellel vizsgáltuk. Visszaolvasáskor mind az 1000 szöveg pontosan egyezett az Excellel. A 2038 korábbi leírással sem találtunk ismétlődést. Mind a 100 teszt sikerült. Az éles katalógus változatlan.
+- [x] 2026. december 15. – A második javított fájl (v2) 1000 leírását helyben beolvastuk és visszaellenőriztük. A hét javítás és két pontosítás rendben van. Az Anyáim története (`tt12216968`) évét 2020-ra, a `tt5815434` címét Ukonvaajára javítottuk. Az első ezer leírás változatlan maradt. Mind a 39 katalógusteszt és 5 Excel-teszt sikerült.
+- [ ] Élesítés előtt külön kezeljük a 178. és 260. sor koncertfilmjeit (Ghost – 2 BIG TO RIG, `tt43683692` és Inni, `tt2011232`). A leírásokat helyben megőriztük. A koncertfelvételek kizárása miatt egy ismert és egy kevésbé ismert pótlás, valamint ezekhez új leírás szükséges.
 - [ ] IMDb-azonosító szerint ellenőrizzük a visszaérkezett sorokat, a képleteket, az üres, ismétlődő vagy szokatlanul hosszú szövegeket. A gyanús hasonlóságokat, spoilereket és tartalmi egyezést külön átnézzük.
 
 ### 9. Egyszeri aktiválás

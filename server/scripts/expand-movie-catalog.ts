@@ -4,7 +4,7 @@ import { loadBindings } from '../src/movie-catalog-wikidata.js'
 import { makePool } from '../src/database.js'
 import { discoverMovies } from '../src/movie-expansion-discovery.js'
 import { auditPosters, load, save } from '../src/movie-expansion-files.js'
-import { enrich, lastQuota, publishedFirst, readResults } from '../src/movie-expansion-enrich.js'
+import { enrich, lastQuota, publishedFirst, readResults, workbookCount } from '../src/movie-expansion-enrich.js'
 import { readExpansionCatalog, type ExpansionMovie } from '../src/movie-expansion-apply.js'
 import type { CatalogImportMovie, WikidataBinding } from '../src/movie-catalog-import.js'
 import { mkdir } from 'node:fs/promises'
@@ -99,7 +99,7 @@ async function main() {
     const selection = publishedFirst(ready, previous).filter(m => remaining[m.familiarity]-- > 0)
     if (priority.some((m,i) => selection[i]?.imdbId !== m.imdbId)) throw new Error('Published priority order changed.')
     if (previous.some((m,i) => selection[i]?.imdbId !== m.imdbId)) throw new Error('Published order changed.')
-    const count = remaining.known <= 0 && remaining.hidden <= 0 ? selection.length : Math.min(3004, Math.floor(selection.length / 1000) * 1000)
+    const count = workbookCount(selection.length, remaining.known <= 0 && remaining.hidden <= 0)
     if (!count) throw new Error('First batch not ready.')
     if (count > previous.length) await save(path('selection'), selection.slice(0, count))
   } else if (!['collect','status','enrich','priority'].includes(action)) throw new Error('Unknown action')

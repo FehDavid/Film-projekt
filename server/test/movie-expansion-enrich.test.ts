@@ -3,7 +3,14 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { enrich, lastQuota, publishedFirst, type Results } from '../src/movie-expansion-enrich.js'
+import { enrich, lastQuota, publishedFirst, workbookCount, type Results } from '../src/movie-expansion-enrich.js'
+
+test('the 1004-row third workbook can be exported before the separate replacements', () => {
+  for (const [available, expected] of [[999, 0], [1000, 1000], [2000, 2000], [3000, 2000],
+    [3003, 2000], [3004, 3004], [3008, 3004], [3009, 3009]]) {
+    assert.equal(workbookCount(available, available === 3009), expected)
+  }
+})
 
 const queue = ['tt0133093', 'tt2543164'].map(imdbId => ({
   imdbId, id: imdbId, title: 'Fixture', year: 1999, duration: 120,

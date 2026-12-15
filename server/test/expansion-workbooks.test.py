@@ -93,6 +93,15 @@ class ExpansionWorkbooks(unittest.TestCase):
         fill(batch, returned)
         code["import_batches"](self.root, groups, [returned])
         previous = self.descriptions.read_bytes()
+        def fail_replace(staged, target):
+            self.assertEqual(staged.parent, target.parent)
+            raise PermissionError("locked")
+
+        with patch.object(Path, "replace", fail_replace):
+            with self.assertRaisesRegex(PermissionError, "locked"):
+                code["import_batches"](self.root, groups, [returned])
+        self.assertEqual(self.descriptions.read_bytes(), previous)
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
         for error, change in [
             ("duplicate IMDb", lambda r: setattr(r[1][2][0], "text", r[0][2][0].text)),
             ("unknown", lambda r: setattr(r[0][2][0], "text", "0")),

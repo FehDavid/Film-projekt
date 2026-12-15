@@ -12,6 +12,13 @@ type Result = { state: 'ready' | 'poster-retry'; movie: ExpansionMovie }
   | { state: 'unavailable' | 'runtime-conflict' | 'genre-conflict' | 'broken-poster'; detail: string }
 export type Results = Map<string, Result>
 
+export function workbookCount(available: number, complete: boolean) {
+  if (complete) return available
+  if (available >= 3004) return 3004
+  if (available >= 2000) return 2000
+  return available >= 1000 ? 1000 : 0
+}
+
 // Older results can come from much later in the candidate queue.
 export function publishedFirst<T extends CatalogImportMovie>(ready: T[], published: CatalogImportMovie[]) {
   const pending = new Map(ready.map(movie => [movie.imdbId, movie]))

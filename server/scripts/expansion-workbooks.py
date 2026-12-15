@@ -7,7 +7,6 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
@@ -211,10 +210,16 @@ def import_batches(directory, groups, files):
         imported.add(key)
         saved.update(batch)
     check_duplicates(saved)
-    with TemporaryDirectory(dir=directory) as tmp:
-        staged = Path(tmp) / path.name
-        staged.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Inherit the same Windows permissions as the exported workbooks.
+    staged = directory / f".{path.name}.{uuid4().hex}.tmp"
+    stream = staged.open("x", encoding="utf-8")
+    try:
+        with stream:
+            json.dump(saved, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
         staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
     print(f"{len(saved)} validated descriptions in {path}")
 
 
