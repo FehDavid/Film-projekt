@@ -30,8 +30,9 @@ test('1,000 solo and group rounds per catalog keep genre, familiarity, animation
   const path = process.env.FILMEST_ROUND_BASELINE
   const baseline = path ? activeMovies(path) : fixtures(2000)
   assert.ok(baseline.length > 0 && baseline.length < catalogTarget)
-  const larger = [...baseline, ...fixtures(catalogTarget).slice(baseline.length)]
-  assert.equal(larger.length, 5000)
+  const release = process.env.FILMEST_ROUND_RELEASE
+  const larger = release ? activeMovies(release) : [...baseline, ...fixtures(catalogTarget).slice(baseline.length)]
+  assert.equal(larger.length, release ? 4991 : catalogTarget)
   assert.equal(roundSize, 10)
   for (const source of [baseline, larger]) {
     const ids = new Map(source.map(movie => [movie.id, movie.imdbId]))
@@ -50,8 +51,13 @@ test('1,000 solo and group rounds per catalog keep genre, familiarity, animation
       const requested = preferences.flatMap(p => p.genres)
       const excluded = i % 2 ? previous : []
       const start = performance.now()
-      const { movies, expanded } = selectMovies(preferences, (i * 104729) % 1_000_003, source, excluded)
+      const seed = (i * 104729) % 1_000_003
+      const { movies, expanded } = selectMovies(preferences, seed, source, excluded)
       times.push(performance.now() - start)
+      if (group) {
+        const matching = source.filter(m => m.genres.some(g => requested.includes(g)))
+        assert.deepEqual(selectMovies(preferences, seed, matching, excluded), { movies, expanded })
+      }
       assert.equal(expanded, false)
       assert.equal(movies.length, roundSize)
       previous = movies.map(movie => movie.id)

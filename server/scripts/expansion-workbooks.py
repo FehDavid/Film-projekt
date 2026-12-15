@@ -14,6 +14,7 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 OUTPUT = Path(__file__).resolve().parents[2] / "outputs"
 TEMPLATE = OUTPUT / "filmest-synopsis-2026-12-03" / "Filmest-hianyzo-filmleirasok.xlsx"
 RANKED = json.loads((OUTPUT.parent / "shared/letterboxd-500.json").read_text(encoding="utf-8"))
+OMITTED = set(json.loads(Path(__file__).with_name("expansion-omissions.json").read_text(encoding="utf-8")))
 SHEET = "xl/worksheets/sheet1.xml"
 LINKS = "xl/worksheets/_rels/sheet1.xml.rels"
 STRINGS = "xl/sharedStrings.xml"
@@ -149,6 +150,8 @@ def check_batch(path, groups, filled=True):
         raise ValueError(f"{path.name} contains unknown, missing or duplicate IMDb IDs")
     result, errors = {}, []
     for number, (title, year, imdb, description) in rows.items():
+        if filled and imdb in OMITTED:
+            continue
         if groups[group][imdb] != (title, year):
             errors.append(f"Title or year mismatch in row {number} ({imdb})")
         description = " ".join(description.split())
@@ -202,6 +205,8 @@ def import_batches(directory, groups, files):
     saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     if not isinstance(saved, dict) or saved.keys() - {imdb for group in groups.values() for imdb in group}:
         raise ValueError("Existing descriptions do not match the current selection")
+    for imdb in OMITTED:
+        saved.pop(imdb, None)
     imported = set()
     for file in files:
         key, batch = check_batch(file, groups)

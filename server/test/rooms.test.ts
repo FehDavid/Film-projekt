@@ -376,6 +376,27 @@ test('rejects incomplete rounds and accepts repaired data on the next request', 
   }
 })
 
+test('a sparse genre keeps its matches and fills the rest of a round from the complete catalog', async () => {
+  const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
+  await owner.connect()
+  try {
+    await owner.query("UPDATE film_app.movie_catalog SET genres = ARRAY['crime'] WHERE id IN ('complete-1','complete-2')")
+    const response = await fetch(`${baseUrl}/api/movies/solo-rounds`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: randomUUID(), preference: { genres: ['crime'], familiarity: 'any' } }),
+    })
+    assert.equal(response.status, 200)
+    const round = await response.json()
+    assert.equal(round.expanded, true)
+    const ids = round.movies.map((movie: { id: string }) => movie.id)
+    assert.equal(new Set(ids).size, 10)
+    assert.deepEqual(ids.slice(0, 2).sort(), ['complete-1', 'complete-2'])
+  } finally {
+    await owner.query("UPDATE film_app.movie_catalog SET genres = ARRAY['horror','comedy','adventure'] WHERE id IN ('complete-1','complete-2')")
+    await owner.end()
+  }
+})
+
 test('fresh group rounds exclude an archived IMDb identity from the active selection', async () => {
   const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
   await owner.connect()

@@ -907,14 +907,13 @@ function ResultCard({ result, metadata, children }: {
   children: ReactNode
 }) {
   const titleId = useId()
-  const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null)
   const { movie, rank } = result
-  const posterUrl = metadata?.posterUrl
+  const { posterUrl, onError } = usePoster(metadata?.posterUrl)
   return <article className={`result-card${rank === 1 ? ' featured' : ''}`} aria-labelledby={titleId}>
     <p className="result-rank">{rank}. hely</p>
     <div className="result-card-header">
-      {posterUrl && posterUrl !== failedPosterUrl &&
-        <img className="result-poster" src={posterUrl} alt="" loading="lazy" decoding="async" onError={() => setFailedPosterUrl(posterUrl)} />}
+      {posterUrl &&
+        <img className="result-poster" src={posterUrl} alt="" loading="lazy" decoding="async" onError={onError} />}
       <div className="result-film">
         <h2 id={titleId}>{movie.title}</h2>
         <MovieMetadata movie={movie} />
@@ -1027,6 +1026,20 @@ function preferredPosterUrl(url: string | null | undefined) {
   return url.replace(/^https:\/\/image\.tmdb\.org\/t\/p\/w500\//, 'https://image.tmdb.org/t/p/w342/')
 }
 
+function usePoster(original: string | null | undefined) {
+  const [failed, setFailed] = useState<string | null>(null)
+  const preferred = preferredPosterUrl(original)
+  const url = preferred === failed ? original : preferred
+  return {
+    posterUrl: url === failed ? null : url,
+    onError() {
+      if (!url) return
+      if (original && url !== original) unavailableMobilePosters.add(original)
+      setFailed(url)
+    },
+  }
+}
+
 function useFirstPoster(roundKey: string | number | null, metadata: ProviderMovieMetadata | undefined) {
   const [readyRound, setReadyRound] = useState<string | number | null>(null)
   const original = metadata?.posterUrl
@@ -1098,16 +1111,12 @@ function MovieCard({ movie, metadata }: {
   metadata?: ProviderMovieMetadata
 }) {
   const title = useRef<HTMLHeadingElement>(null)
-  const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null)
-  const originalPosterUrl = metadata?.posterUrl
-  const preferred = preferredPosterUrl(originalPosterUrl)
-  const posterUrl = preferred === failedPosterUrl ? originalPosterUrl : preferred
-  const showPoster = posterUrl && posterUrl !== failedPosterUrl
+  const { posterUrl, onError } = usePoster(metadata?.posterUrl)
 
   useLayoutEffect(() => {
     const heading = title.current
     if (!heading) return
-    if (matchMedia('(width < 37rem)').matches) {
+    if (matchMedia('(width < 37rem), (height < 32rem)').matches) {
       heading.closest('main')?.querySelector('.progress')?.scrollIntoView({ block: 'start', behavior: 'instant' })
     }
     heading.focus({ preventScroll: true })
@@ -1118,11 +1127,8 @@ function MovieCard({ movie, metadata }: {
       <div className="poster-fallback" data-genre={movie.genres[0]} aria-hidden>
         <span className="poster-year">{movie.year}</span><span>{movie.title}</span>
       </div>
-      {showPoster && <img key={posterUrl} src={posterUrl} alt={`${movie.title} filmplakátja`} decoding="async" fetchPriority="high"
-        onError={() => {
-          if (originalPosterUrl && posterUrl !== originalPosterUrl) unavailableMobilePosters.add(originalPosterUrl)
-          setFailedPosterUrl(posterUrl)
-        }} />}
+      {posterUrl && <img key={posterUrl} src={posterUrl} alt={`${movie.title} filmplakátja`} decoding="async" fetchPriority="high"
+        onError={onError} />}
     </div>
     <div className="movie-copy">
       <h2 ref={title} tabIndex={-1}>{movie.title}</h2>

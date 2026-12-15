@@ -47,6 +47,18 @@ test('preview protects saved IDs, archives, descriptions, evidence and populated
   assert.throws(() => previewExpansion([first], selection, [first.imdbId]), /Unexpected change/)
 })
 
+test('the December release requires an explicit edition and exactly 2496 known and 2495 hidden titles', () => {
+  const release = selection.slice(9)
+  const preview = (rows: ExpansionMovie[]) => previewExpansion([], rows, [], 'December-4991')
+  assert.throws(() => previewExpansion([], release), /exactly 5000/)
+  assert.equal(preview(release).added.length, 4991)
+  assert.throws(() => preview(release.slice(1)), /exactly 4991/)
+  assert.throws(() => preview(selection.slice(0, 4991)), /2496 known/)
+  for (const imdbId of ['tt0318034', 'tt2280964', 'tt43683692', 'tt2011232']) {
+    assert.throws(() => preview([{ ...release[0], imdbId }, ...release.slice(1)]), /Excluded movie/)
+  }
+})
+
 test('preview requires 5000 unique and balanced complete cards', () => {
   const replaceFirst = (changed: Partial<ExpansionMovie>) => [{ ...selection[0], ...changed }, ...selection.slice(1)]
   assert.throws(() => previewExpansion([], selection.slice(1)), /exactly 5000/)
@@ -136,7 +148,11 @@ test('expansion checks the preview under lock, creates an exclusive backup, roll
   const failed = join(dir, 'failed.json')
   await assert.rejects(applyExpansion(pool, selection, review, failed), /Conflicting metadata/)
   assert.deepEqual(await readExpansionCatalog(pool), before)
-  await pool.query('DELETE FROM film_app.movie_metadata WHERE movie_id = $1', [orphan])
+  const card = selection.at(-1)!
+  await pool.query('UPDATE film_app.movie_metadata SET poster_url = $2, imdb_rating = 1 WHERE movie_id = $1',
+    [orphan, card.posterUrl])
+  await assert.rejects(applyExpansion(pool, selection, review, join(dir, 'mismatch.json')), /Conflicting metadata/)
+  await pool.query('UPDATE film_app.movie_metadata SET imdb_rating = $2 WHERE movie_id = $1', [orphan, card.imdbRating])
   await assert.rejects(applyExpansion(pool, selection, review, failed), { code: 'EEXIST' })
   const result = await applyExpansion(pool, selection, JSON.parse(JSON.stringify(review)), backup)
   assert.deepEqual(result, { added: 3005, repaired: 3, archived: 1 })

@@ -1,6 +1,6 @@
-# Filmest – 5000 filmes katalógus
+# Filmest – katalógusbővítés 4991 filmre
 
-A jelenlegi 1994 aktív filmből 1991-et tartunk meg. A 3006 új cím és a három pótlás együtt 3009 film. A kínálat csak a leírások visszaérkezése és az összes ellenőrzés után, egyszerre változik. [Projektleírás](../../README.md) · [Korábbi adatjavítások](../hatralvo-teendok.md)
+Az eredeti 5000-es tervből öt hely üresen maradt, négy új címet kihagytunk. Az 1994 aktív filmből 1991 maradt, melléjük 3000 új film került. [Projektleírás](../../README.md) · [Korábbi adatjavítások](../hatralvo-teendok.md)
 
 ## Haladás
 
@@ -8,16 +8,16 @@ A jelenlegi 1994 aktív filmből 1991-et tartunk meg. A 3006 új cím és a hár
 |---|---|---|
 | 0 | Dokumentáció és nyomon követés | Kész |
 | 1 | Adatbázis felmérése | Kész |
-| 2 | Meglévő hiányosságok | Folyamatban |
+| 2 | Meglévő hiányosságok | 3 hiányos film archiválva, 1 játékidő javítva |
 | 3 | Folytatható import | Folyamatban |
 | 4 | Filmgyűjtés | 3605 jelölt |
 | 4.1 | Letterboxd TOP 500 | 302 aktív, 198 kiemelt jelölt |
 | 5 | Szűrés és besorolás | Folyamatban |
-| 6 | Poszterek és értékelések | 3004/3009 előkészítve |
+| 6 | Poszterek és értékelések | 3000/3000 előkészítve |
 | 7 | Excel-fájlok | 3/3 fő fájl kész |
-| 8 | Magyar leírások | 2000/3009 helyben beolvasva |
-| 9 | Éles import | Várakozik |
-| 10 | Tesztelés és optimalizálás | Tervezett |
+| 8 | Magyar leírások | 3000/3000 helyben beolvasva |
+| 9 | Éles import | Kész, 4991 aktív film visszaellenőrizve |
+| 10 | Tesztelés és optimalizálás | Folyamatban |
 
 ### 0–1. Dokumentáció és kiindulási állapot
 
@@ -27,11 +27,11 @@ A jelenlegi 1994 aktív filmből 1991-et tartunk meg. A 3006 új cím és a hár
 
 | Mutató | Kezdet | Cél |
 |---|---:|---:|
-| Aktív film | 1994 | 5000 |
-| Ismert / kevésbé ismert | 997 / 997 | 2500 / 2500 |
-| Magyar leírás | 1994 | 5000 |
-| Poszter | 1991 | 5000 |
-| IMDb-pontszám | 1992 | 5000 |
+| Aktív film | 1994 | 4991 |
+| Ismert / kevésbé ismert | 997 / 997 | 2496 / 2495 |
+| Magyar leírás | 1994 | 4991 |
+| Poszter | 1991 | 4991 |
+| IMDb-pontszám | 1992 | 4991 |
 
 ### 2. Meglévő adatlapok
 
@@ -40,10 +40,10 @@ A jelenlegi 1994 aktív filmből 1991-et tartunk meg. A 3006 új cím és a hár
 
 A képek tényleges elérhetőségét külön ellenőrzi az `npm.cmd run movies:catalog:expand -- posters --refresh` parancs. Megszakítás után a `--refresh` elhagyásával folytatható. Az eredmény helyi jelentés. Egy hibásnak jelzett hivatkozást javítani kell, vagy a filmet inaktiválni. Szavazáskor nincs külső képellenőrzés.
 
-- [ ] A táblázat három filmjét a végső importkor töröljük és pótoljuk. A hiányzó mezőiket már nem keressük. A pótláshoz egy ismert és két kevésbé ismert cím kell.
-- [ ] Ellenőrizzük a képek elérhetőségét és típusát. Az átmeneti hálózati hibákat újrapróbáljuk.
-- [ ] Tisztázzuk a *Jó utat a tudatmódosítók világában!* 85 és 125 perces játékideje közötti eltérést.
-- [ ] A javíthatatlan filmek helyére azonos műfajú és ismertségű címet választunk. A csere az éles import része.
+- [x] A táblázat három hiányos filmjét archiváltuk.
+- [x] Mind a 4991 aktív film poszterének elérhetőségét és képtípusát ellenőriztük. Az átmenetileg elérhetetlen kép az újabb ellenőrzésen átment.
+- [x] A *Jó utat a tudatmódosítók világában!* játékideje a tárolt forrás és a szerkesztői javítás szerint 85 perc. A próbaimport a 125 perces értéket javította.
+Külön pótlást nem keresünk.
 
 | Film | IMDb | Hiány |
 |---|---|---|
@@ -53,7 +53,7 @@ A képek tényleges elérhetőségét külön ellenőrzi az `npm.cmd run movies:
 
 ### 3. Folytatható import
 
-- [ ] A teljes frissítés célértékének emelése 5000-re és a véletlen visszavágás megakadályozása.
+- [x] A decemberi változat pontosan 4991 címet fogad el. Az általános 5000-es ellenőrzés változatlan.
 - [ ] Helyi mentések, megszakítás utáni folytatás és állapotjelentés az `outputs/catalog-5000/` könyvtárban. A fájlok Gitből kizárva maradnak.
 - [ ] Közös API-keret, előnézet, változásellenőrzés és biztonsági mentés.
 
@@ -72,7 +72,7 @@ A [VictorvdB-lista](https://letterboxd.com/victorvdb/list/letterboxd-500-most-wa
 - [x] A 198 kiemelt filmhez megvan a helyben ellenőrzött poszter és az IMDb-pontszám. Négy eltérő játékidőt a moziváltozat alapján egyeztettünk.
 - [ ] A magyar forgalmazási címek végső átnézése és a kézzel készített leírások visszaolvasása.
 - [x] Az első Excel élén a 198 kiemelt film szerepel a mentett rangsor szerint.
-- [ ] A három fő fájl mellett a további két cím és az esetleges cserék külön fájlba kerülnek.
+A három fő fájl elég ehhez a frissítéshez.
 
 A projekt gyökeréből futtatható parancsok következnek. A snapshot csak az első helyi mentés elkészítéséhez kell. Az enrich első száma a kérések felső határa, a második opcionális szám az összes előkészített film célértéke. Az `enrich 500 2000` legfeljebb 500 kérést indít, és 2000 kész filmnél megáll. A select teljes adagokat készít az Excelhez.
 
@@ -116,7 +116,7 @@ Egy film több műfajba is tartozhat.
 
 - [x] 2026. december 14. – A harmadik 500-as adagból 489 film átment az ellenőrzéseken. Hat játékidő-eltérést, egy műfaji eltérést és négy hiányos vagy sikertelen találatot félretettünk. Mind az 1783 IMDb-azonosító és poszterlink egyedi, az első ezer mentett sorrendje változatlan. Mind a 99 teszt sikerült. A ReelDB magyar idő szerint 23:04-kor 46/1000 szabad kérést jelzett.
 
-A `status` parancs az élő állapot helyi mentéséből számított nettó bővítést mutatja (`needed: 3006`). A három cserével együtt 1504 ismert és 1505 kevésbé ismert új címre van szükség.
+A `status` az eredeti gyűjtési célt mutatja. A decemberi csomaghoz a `npm.cmd run movies:catalog:expand -- preview` készíti el a `release.json` és `review.json` fájlokat. A `selection.json` az Excel-sorrend ellenőrzéséhez megmarad.
 
 - [ ] [ReelDB](https://reeldb.io/) fiókkeret és felhasználási feltételek ellenőrzése, majd 50 filmes próba.
 - [ ] Azonosító, filmtípus, ténylegesen megnyitható kép, 1–10 közötti IMDb-érték, műfaj és játékidő ellenőrzése. A hiányos jelöltet tartalék váltja.
@@ -130,32 +130,32 @@ A `status` az aktuális kulcs utolsó naplózott keretét és a mérés UTC-idő
 |---|---|---:|---|
 | Igen | Filmest-filmleirasok-01.xlsx | 1000 | 1000 |
 | Igen | Filmest-filmleirasok-02.xlsx | 1000 | 1000 |
-| Igen | Filmest-filmleirasok-03.xlsx | 1004 | 0 |
+| Igen | Filmest-filmleirasok-03.xlsx | 1004 | 1004 |
 
 - [x] 2026. december 14. – A harmadik Excel első 500 lekéréséből 488 film átment az ellenőrzésen (245 ismert, 243 kevésbé ismert). Tíz játékidő-eltérést, egy műfaji eltérést és egy hiányos vagy sikertelen találatot félretettünk. Mind a 99 teszt sikerült, az első két fájl és a 2000 soros mentett lista változatlan maradt. A ReelDB magyar idő szerint 23:37-kor 273/1000 szabad kérést jelzett.
 - [x] 2026. december 14. – Elkészült a harmadik Excel 500 filmes előzetese (250 ismert és 250 kevésbé ismert film). A 13 új lekérésből 12 filmet elfogadtunk, egyet játékidő-eltérés miatt félretettünk. A ReelDB 23:40-kor magyar idő szerint 260/1000 szabad kérést jelzett. Mind az 500 sort és hivatkozást ellenőriztük, a megnyitást és szerkesztést Excelben teszteltük. Ha az előzetesben készülnek leírások, azokat IMDb-azonosító szerint kell átvinni a végleges fájlba.
 - [x] 2026. december 15. – Elkészült a harmadik Excel 1004 filmmel (452 ismert, 552 kevésbé ismert). Az előzetes első 500 sora változatlan sorrendben szerepel. Az 528 lekérésből 504 új film ment át az ellenőrzésen, 17 játékidő-eltérést, 6 műfaji eltérést és 1 hiányos vagy sikertelen találatot félretettünk. A ReelDB magyar idő szerint 11:58-kor 471/1000 szabad kérést jelzett. Mind a 100 teszt sikerült. A fájlt Microsoft Excelben megnyitottuk, a szerkesztést és az 1004 IMDb-hivatkozást ellenőriztük. A magyar leírásokhoz a végleges fájlt használjuk.
-- [ ] A külön fájlhoz még 2 ismert és 3 kevésbé ismert film szükséges, a három cserénél a műfaji egyezést is ellenőrizzük.
+Az öt további hely a tulajdonos kérésére kimarad.
 
 - [x] 2026. december 14. – Elkészült a második Excel 492 ismert és 508 kevésbé ismert filmmel. Az utolsó 226 lekérésből 217 adatlapot fogadtunk el. A ReelDB magyar idő szerint 23:22-kor 773/1000 szabad kérést jelzett. Az első fájl változatlan maradt. A második fájl 1000 sorát és IMDb-hivatkozását visszaellenőriztük, a megnyitást és a szerkesztést Microsoft Excelben teszteltük. Mind a 99 teszt sikerült.
 
 - [x] Az első fájl elkészült az `outputs/catalog-5000/` mappában. Mind az 1000 címet, évszámot, IMDb-azonosítót és hivatkozást visszaellenőriztük. A leírásokhoz az 1000 soros fájlt használjuk, mert a 866 soros előzeteshez képest a 831. filmtől változott a sorrend.
-- [ ] A Filmcím, Év és IMDb-azonosító oszlop maradjon változatlan. A sárga Magyar leírás mezőbe a tulajdonos ír filmenként 1–2 rövid, spoilermentes mondatot. Nincs gépi szöveggenerálás.
+- [x] Mindhárom Excel visszaérkezett. A megmaradó sorok címe, éve és IMDb-azonosítója egyezik a helyi válogatással.
 - [x] 2026. december 15. – Az első visszaküldött fájl 1000 sora technikailag érvényes. A tartalmi mintavétel elcsúszott szövegeket mutatott. Az eredeti fájl megmaradt. A helyi munkapéldányban 64 leírást egy sorral lejjebb helyeztünk ellenőrzésre (941–1004). A javítási lista az eredeti szövegeket is tartalmazza. Mindkét munkafüzet megnyílt Excelben, és mind az öt export- és importteszt sikerült.
 - [x] 2026. december 15. – Az első javított fájl 1000 leírását IMDb-azonosító alapján beolvastuk a helyi `outputs/catalog-5000/descriptions.json` állományba. A négy pótlás elkészült, mind a 64 áthelyezett szöveg frissült. A D843 (`tt0150218`) a tulajdonos kérésére változatlan maradt, ismert tartalmi kivételként. A tartalmat mintavétellel vizsgáltuk. Visszaolvasáskor mind az 1000 szöveg pontosan egyezett az Excellel. A 2038 korábbi leírással sem találtunk ismétlődést. Mind a 100 teszt sikerült. Az éles katalógus változatlan.
 - [x] 2026. december 15. – A második javított fájl (v2) 1000 leírását helyben beolvastuk és visszaellenőriztük. A hét javítás és két pontosítás rendben van. Az Anyáim története (`tt12216968`) évét 2020-ra, a `tt5815434` címét Ukonvaajára javítottuk. Az első ezer leírás változatlan maradt. Mind a 39 katalógusteszt és 5 Excel-teszt sikerült.
-- [ ] Élesítés előtt külön kezeljük a 178. és 260. sor koncertfilmjeit (Ghost – 2 BIG TO RIG, `tt43683692` és Inni, `tt2011232`). A leírásokat helyben megőriztük. A koncertfelvételek kizárása miatt egy ismert és egy kevésbé ismert pótlás, valamint ezekhez új leírás szükséges.
+- [x] A második fájlból a Ghost – 2 BIG TO RIG (`tt43683692`) és az Inni (`tt2011232`), a harmadikból Az orosz bárka (`tt0318034`) és a Real (`tt2280964`) kimaradt. A harmadik fájl 1004 sorából 1002 leírást olvastunk be. Az első két fájlból megmaradt 1998 szöveggel együtt mind a 3000 leírást visszaellenőriztük. A 2038 korábbi leírással sem volt ismétlődés.
 - [ ] IMDb-azonosító szerint ellenőrizzük a visszaérkezett sorokat, a képleteket, az üres, ismétlődő vagy szokatlanul hosszú szövegeket. A gyanús hasonlóságokat, spoilereket és tartalmi egyezést külön átnézzük.
 
 ### 9. Egyszeri aktiválás
 
-- [ ] Mentés és teljes előnézet az új, javított és archiválandó filmekről. A meglévő ép és archivált sorokat megőrizzük.
-- [ ] Pontosan 5000 egyedi, hiánytalan aktív film, 2500–2500 ismertség szerint. Változó kiindulási adatok esetén új előnézet szükséges.
-- [ ] Egy tranzakció, ellenőrzés jóváhagyás előtt, hiba esetén visszagörgetés. Ellenőrizzük az eredményt és a mentésből való visszaállítást is. A folyamatban lévő körök megmaradnak.
+- [x] Az élesítés előtti teljes mentés az `outputs/catalog-5000/backup-1797371140942.json` fájlban van. A mentés és az előnézet helyi, Gitből kizárt fájlok.
+- [x] Az előnézet 4991 egyedi, hiánytalan aktív filmet tartalmaz, 2496 ismert és 2495 kevésbé ismert címmel. Az éles kiinduló adatok egyeztek. Változás esetén új előnézet szükséges.
+- [x] Az első tranzakció három már létező metaadatsor miatt visszagördült. Mindhárom IMDb-azonosító, poszter és pontszám pontosan egyezett. A frissítést és a visszaállítást a mentésből létrehozott helyi PostgreSQL-adatbázison teszteltük. A sikeres éles tranzakció 3000 filmet hozzáadott, egy játékidőt javított és három filmet archivált. Az éles visszaolvasáskor mind a 4991 aktív adatlap egyezett az előnézettel. Összesen 49 archivált film maradt.
 
 ### 10. Tesztek és optimalizálás
 
-- [ ] Legalább 1000 szimulált válogatás, mind a 12 műfaj, ismertség, animáció, archivált és ismétlődő címek ellenőrzése.
+- [x] A régi és az új kínálattal is 1000 szimulált egyéni és társas válogatás sikerült mind a 12 műfajban. A helyi válogatás medián ideje 1,29-ről 4,79 ms-ra változott, a 95. percentilis 2,02-ről 7,90 ms-ra.
 - [ ] Válaszidők és adatforgalom összehasonlítása a régi és új mérettel, szükség szerint optimalizálás.
 - [ ] Egyéni és társas kör, Top 3, mobil és asztali próba, tesztcsomagok és production build.
 

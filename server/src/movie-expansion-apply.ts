@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
+import omissions from '../scripts/expansion-omissions.json' with { type: 'json' }
 import { catalogOverrides } from '../../shared/catalog-editorial.js'
 import { catalogTarget, letterboxdYears } from '../../shared/movie-catalog-policy.js'
 import { genres } from '../../src/movie-types.js'
@@ -50,12 +51,13 @@ function validGenres(values: ExpansionMovie['genres']) {
     && values.every(value => Object.hasOwn(genres, value))
 }
 
-function validateSelection(movies: readonly ExpansionMovie[]) {
-  validateMovieCatalog(movies, catalogTarget)
+function validateSelection(movies: readonly ExpansionMovie[], release: boolean) {
+  validateMovieCatalog(movies, release ? 4991 : catalogTarget)
   const synopses = new Set<string>()
   const year = new Date().getUTCFullYear()
   for (const movie of movies) {
     const { id, imdbId, title, synopsis, posterUrl, imdbRating, familiarity, evidence } = movie
+    if (release && omissions.includes(imdbId)) throw new Error(`Excluded movie: ${imdbId}.`)
     const { evidenceDuration, evidenceGenres } = details(movie)
     if (typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(id) || !isReelDbImdbId(imdbId)
       || typeof title !== 'string' || !title || title !== title.trim() || title.includes('\0')
@@ -71,7 +73,8 @@ function validateSelection(movies: readonly ExpansionMovie[]) {
     if (synopses.has(normalized)) throw new Error(`Duplicate synopsis: ${imdbId}.`)
     synopses.add(normalized)
   }
-  if (movies.filter(movie => movie.familiarity === 'known').length !== catalogTarget / 2) {
+  if (movies.filter(movie => movie.familiarity === 'known').length !== (release ? 2496 : catalogTarget / 2)) {
+    if (release) throw new Error('Expected 2496 known and 2495 hidden movies.')
     throw new Error('The expanded catalog must have equal numbers of known and hidden movies.')
   }
 }
@@ -97,8 +100,9 @@ function matchReplacements(archived: ExpansionMovie[], additions: ExpansionMovie
 
 export function previewExpansion(
   before: readonly ExpansionMovie[], after: readonly ExpansionMovie[], failedPosterIds: readonly string[] = [],
+  edition: 'full' | 'December-4991' = 'full',
 ) {
-  validateSelection(after)
+  validateSelection(after, edition === 'December-4991')
   const stored = new Map(before.map(movie => [movie.imdbId, movie]))
   const reserved = new Set(before.map(movie => movie.id))
   const selected = new Map(after.map(movie => [movie.imdbId, movie]))
@@ -154,7 +158,7 @@ export function previewExpansion(
   archived.sort()
   const replacements = matchReplacements(archived.map(id => stored.get(id)!), added.map(id => selected.get(id)!))
   return {
-    before: fingerprint(before), selection: fingerprint(after), coverage: catalogCoverage(after),
+    edition, before: fingerprint(before), selection: fingerprint(after), coverage: catalogCoverage(after),
     added, repaired: repaired.sort(), archived, replacements, durationCorrections, failedPosterIds: [...broken].sort(),
   }
 }
@@ -173,7 +177,7 @@ export async function applyExpansion(
       await db.query('ROLLBACK')
       return { added: 0, repaired: 0, archived: 0 }
     }
-    const current = previewExpansion(before, after, review.failedPosterIds)
+    const current = previewExpansion(before, after, review.failedPosterIds, review.edition)
     if (!isDeepStrictEqual(current, review)) throw new Error('The catalog or selection changed. Create a new preview.')
     const { rows: [backup] } = await db.query(`SELECT
       (SELECT json_agg(c) FROM film_app.movie_catalog c) AS catalog,
@@ -203,7 +207,8 @@ export async function applyExpansion(
       SELECT id, "imdbId", "posterUrl", "imdbRating"
       FROM jsonb_to_recordset($1::jsonb) AS r(id text, "imdbId" text, "posterUrl" text, "imdbRating" numeric)
       ON CONFLICT (movie_id) DO UPDATE SET poster_url = EXCLUDED.poster_url, imdb_rating = EXCLUDED.imdb_rating, updated_at = now()
-      WHERE m.imdb_id = EXCLUDED.imdb_id AND m.imdb_id = ANY($2::text[])`,
+      WHERE m.imdb_id = EXCLUDED.imdb_id AND (m.imdb_id = ANY($2::text[])
+        OR (m.poster_url = EXCLUDED.poster_url AND m.imdb_rating = EXCLUDED.imdb_rating))`,
     [JSON.stringify(metadata), metadataRepairs])
     if (written.rowCount !== metadata.length) throw new Error('Conflicting metadata identity.')
     await db.query(`INSERT INTO film_app.movie_catalog_evidence (movie_id, imdb_id, genres, duration)

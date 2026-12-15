@@ -44,6 +44,21 @@ class ExpansionWorkbooks(unittest.TestCase):
         (self.root / "selection.json").write_text(json.dumps(self.movies[:count]), encoding="utf-8")
         return code["batches"](self.root)
 
+    def test_import_discards_saved_and_incoming_omissions_without_shifting_batches(self):
+        self.movies[0]["imdbId"] = "tt2011232"
+        self.movies[2000]["imdbId"] = "tt0318034"
+        groups = self.selection(3004)
+        third = self.root / "third.xlsx"
+        code["write_batch"](third, "03", groups["03"])
+        filled = self.root / "filled.xlsx"
+        fill(third, filled)
+        self.descriptions.write_text(json.dumps({"tt2011232": "Old", "tt0000002": "Keep"}))
+        groups["03"]["tt0318034"] = ("Other", "2002")
+        code["import_batches"](self.root, groups, [filled])
+        result = json.loads(self.descriptions.read_text(encoding="utf-8"))
+        self.assertEqual(set(result), (set(groups["03"]) - {"tt0318034"}) | {"tt0000002"})
+        self.assertEqual(result["tt0000002"], "Keep")
+
     def test_export_stages_in_destination_and_cleans_up_failed_validation(self):
         groups = self.selection(1000)
         def reject(staged, *args, **kwargs):

@@ -5,7 +5,8 @@ import { makePool } from '../src/database.js'
 import { discoverMovies } from '../src/movie-expansion-discovery.js'
 import { auditPosters, load, save } from '../src/movie-expansion-files.js'
 import { enrich, lastQuota, publishedFirst, readResults, workbookCount } from '../src/movie-expansion-enrich.js'
-import { readExpansionCatalog, type ExpansionMovie } from '../src/movie-expansion-apply.js'
+import { applyExpansion, previewExpansion, readExpansionCatalog, type ExpansionMovie } from '../src/movie-expansion-apply.js'
+import omissions from './expansion-omissions.json' with { type: 'json' }
 import type { CatalogImportMovie, WikidataBinding } from '../src/movie-catalog-import.js'
 import { mkdir } from 'node:fs/promises'
 
@@ -46,6 +47,35 @@ async function main() {
     return
   }
   const source = await load<ExpansionMovie[]>(path('source'))
+  if (action === 'preview' || action === 'apply') {
+    const descriptions = await load<Record<string, string>>(path('descriptions'))
+    const workbook = await load<ExpansionMovie[]>(path('selection'))
+    const additions = workbook.filter(m => !omissions.includes(m.imdbId))
+      .map(m => ({ ...m, synopsis: descriptions[m.imdbId] }))
+    if (workbook.length !== 3004 || additions.length !== 3000 || Object.keys(descriptions).length !== 3000
+        || !omissions.every(id => workbook.some(m => m.imdbId === id))) throw new Error('Unexpected workbook selection.')
+    const retained = source.filter(m => m.catalogActive && m.posterUrl && m.imdbRating)
+      .map(m => m.imdbId === 'tt12133722' && m.duration === 125 ? { ...m, duration: 85 } : m)
+    const after = [...retained, ...additions]
+    const review = previewExpansion(source, after, [], 'December-4991')
+    const posters = await load<Record<string, string>>(path('posters'))
+    const pending = after.filter(m => posters[m.posterUrl!] !== 'ok').length
+    if (action === 'preview') {
+      await save(path('release'), after)
+      await save(path('review'), review)
+      console.log({ active: after.length, added: review.added.length, archived: review.archived,
+        repaired: review.repaired, pending, selection: review.selection })
+      return
+    }
+    const approved = await load<typeof review>(path('review'))
+    if (pending || approved.edition !== review.edition || approved.selection !== process.argv[3]
+        || approved.selection !== review.selection) throw new Error('Check posters and the preview fingerprint.')
+    const pool = makePool(process.env.MIGRATION_DATABASE_URL!, 'MIGRATION_DATABASE_URL', { useBundledSupabaseCa: true })
+    try {
+      console.log(await applyExpansion(pool, after, approved, path('backup-' + Date.now())))
+    } finally { await pool.end() }
+    return
+  }
   const reserved = new Set(source.map(m => m.imdbId))
   const missing = [...letterboxdYears.keys()].filter(id => !reserved.has(id))
   const needed = catalogTarget - source.filter(m => m.catalogActive).length

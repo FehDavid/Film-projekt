@@ -600,9 +600,21 @@ export class Rooms {
         AND c.title ~ '[^[:space:]]' AND c.synopsis ~ '[^[:space:]]'
         AND length(c.imdb_id) <= 64 AND m.poster_url IS NOT NULL AND m.imdb_rating BETWEEN 1 AND 10`
     const args = [firstCatalogYear, classicIds, minimumFeatureMinutes]
-    const { rows } = await db.query<CatalogCandidate>(`SELECT c.id, c.imdb_id AS "imdbId",
-      c.title, c.year, c.duration, c.genres, c.familiarity, '' AS synopsis ${complete} ORDER BY c.id`, args)
-    const selection = selectMovies(preferences, randomInt(2 ** 30), rows, excludeMovieIds)
+    const candidates = `SELECT c.id, c.imdb_id AS "imdbId",
+      c.title, c.year, c.duration, c.genres, c.familiarity, '' AS synopsis ${complete}`
+    const requested = [...new Set(preferences.flatMap(p => p.genres))]
+    const offset = randomInt(2 ** 30)
+    const select = async (byGenre: boolean) => {
+      const { rows } = await db.query<CatalogCandidate>(
+        `${candidates}${byGenre ? ' AND c.genres && $4::text[]' : ''} ORDER BY c.id`,
+        byGenre ? [...args, requested] : args,
+      )
+      return selectMovies(preferences, offset, rows, excludeMovieIds)
+    }
+    // The picker only uses unrelated genres after exhausting eligible matches.
+    // Rerun with the same offset when exclusions leave too few matching films.
+    let selection = await select(requested.length > 0)
+    if (requested.length && selection.movies.length < roundSize) selection = await select(false)
     if (selection.movies.length !== roundSize) throw new RoomError('NOT_ENOUGH_MOVIES')
 
     const { rows: details } = await db.query<{ id: string; synopsis: string }>(
