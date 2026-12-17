@@ -1,4 +1,5 @@
 import { catalogHybridIds } from '../shared/catalog-editorial.js'
+import { movieSeriesKey } from '../shared/movie-series.js'
 import { firstCatalogYear, bundledMovieImdbId, isSelectableCatalogMovie } from '../shared/movie-catalog-policy.js'
 import { roundSize, type Genre, type Movie, type MovieSelection, type Preference } from './movie-types.js'
 
@@ -94,6 +95,41 @@ export const catalog = bundledCatalog.filter(({ id, year, duration }) => {
 
 type SelectionCandidate = Movie & { imdbId?: string }
 
+// Mulberry32 makes the server's random seed replayable, including on a wider fallback query.
+function randomSource(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let n = Math.imul(seed ^ (seed >>> 15), seed | 1)
+    n ^= n + Math.imul(n ^ (n >>> 7), n | 61)
+    return ((n ^ (n >>> 14)) >>> 0) / 0x100000000
+  }
+}
+
+function shuffle<T>(items: T[], random: () => number) {
+  for (let i = 0; i < items.length - 1; i++) {
+    const j = i + Math.floor(random() * (items.length - i))
+    const item = items[i]
+    items[i] = items[j]
+    items[j] = item
+  }
+  return items
+}
+
+// Allocate whole places by largest remainder. Each player splits one vote across 1–3 genres.
+// Six units per player keep all possible fractions exact. Break equal remainders randomly.
+function genreSlots(demand: Map<Genre, number>, random: () => number): (Genre | undefined)[] {
+  if (!demand.size) return Array(roundSize).fill(undefined)
+  const total = [...demand.values()].reduce((a, b) => a + b)
+  const quotas = [...demand.keys()].sort().map(genre => {
+    const units = demand.get(genre)! * roundSize
+    return { genre, count: Math.floor(units / total), remainder: units % total }
+  })
+  const slots = quotas.flatMap(({ genre, count }) => Array<Genre>(count).fill(genre))
+  shuffle(quotas, random).sort((a, b) => b.remainder - a.remainder)
+  for (const { genre } of quotas.slice(0, roundSize - slots.length)) slots.push(genre)
+  return shuffle(slots, random)
+}
+
 export function selectMovies(
   preferences: Preference[],
   offset = 0,
@@ -103,9 +139,8 @@ export function selectMovies(
   const demand = new Map<Genre, number>()
   let knownWeight = 0
   for (const preference of preferences) {
-    for (const genre of new Set(preference.genres)) {
-      demand.set(genre, (demand.get(genre) ?? 0) + 1)
-    }
+    const selected = new Set(preference.genres)
+    for (const genre of selected) demand.set(genre, (demand.get(genre) ?? 0) + 6 / selected.size)
     if (preference.familiarity === 'known') knownWeight++
     if (preference.familiarity === 'any') knownWeight += 0.5
   }
@@ -116,55 +151,75 @@ export function selectMovies(
     ? Math.max(1, Math.min(roundSize - 1, proportionalTarget))
     : proportionalTarget
   const remaining = { known: knownTarget, hidden: roundSize - knownTarget }
-  const coverage = new Map<Genre, number>()
-  const movies: Movie[] = []
-  const previous = new Set(excludeMovieIds)
-  const rotation = Number.isSafeInteger(offset) ? offset : 0
-  const animationRequested = demand.has('animation')
-  const available = source.filter(movie => {
+  const random = randomSource(offset)
+  // History is newest first. Rank each film by its last appearance, even in a small pool.
+  const recent = new Map([...new Set(excludeMovieIds)].map((id, index) => [id, index]))
+  const usedSeries = new Set<string>()
+  const matching: SelectionCandidate[] = []
+  const other: SelectionCandidate[] = []
+  for (const movie of source) {
     const imdbId = movie.imdbId ?? bundledMovieImdbId(movie.id) ?? movie.id
-    return isSelectableCatalogMovie(movie.year, imdbId, movie.duration)
-      && (animationRequested || !movie.genres.includes('animation') || catalogHybridIds.has(imdbId))
-  })
+    if (!isSelectableCatalogMovie(movie.year, imdbId, movie.duration)) continue
+    if (!demand.has('animation') && movie.genres.includes('animation') && !catalogHybridIds.has(imdbId)) continue
+    if (!demand.size || movie.genres.some(g => demand.has(g))) matching.push(movie)
+    else other.push(movie)
+  }
+
+  // Shuffle matching titles independently so filtering them in PostgreSQL preserves the draw.
+  shuffle(matching, random)
+  const slots = genreSlots(demand, random)
+  if (matching.length < roundSize) shuffle(other, random)
+
+  // Fill scarce genres first, so a crossover isn't spent on a genre with plenty of alternatives.
+  // Keep the shuffled slot indices for display. Defer unfillable places until all matches are used.
+  const byGenre = new Map<Genre | undefined, SelectionCandidate[]>()
+  for (const genre of new Set(slots)) {
+    byGenre.set(genre, genre && demand.size > 1 ? matching.filter(m => m.genres.includes(genre)) : matching)
+  }
+  const order = slots.map((genre, index) => ({ index, pool: byGenre.get(genre)! }))
+  order.sort((a, b) => Math.min(a.pool.length, roundSize) - Math.min(b.pool.length, roundSize))
+  const used = new Set<string>()
   let expanded = false
 
-  const matchesGenre = (movie: Movie) => !demand.size || movie.genres.some((genre) => demand.has(genre))
-  const matchesFamiliarity = (movie: Movie) => remaining[movie.familiarity] > 0
-  const score = (movie: Movie) => movie.genres.reduce((total, genre) => {
-    return total + (demand.get(genre) ?? 0) / (1 + (coverage.get(genre) ?? 0))
-  }, 0)
+  function differentSeries(movie: SelectionCandidate) {
+    const series = movieSeriesKey(movie)
+    return !series || !usedSeries.has(series)
+  }
 
-  while (movies.length < roundSize && available.length) {
-    const matchingGenre = available.filter(matchesGenre)
-    const matchingBoth = matchingGenre.filter(matchesFamiliarity)
-    let candidates = matchingBoth
-    if (!candidates.length) {
-      expanded = true
-      candidates = matchingGenre.length ? matchingGenre : available.filter(matchesFamiliarity)
-      if (!candidates.length) candidates = available
+  function choose(pool: SelectionCandidate[], requireFamiliarity: boolean): SelectionCandidate | undefined {
+    let sequel: SelectionCandidate | undefined
+    const repeats: SelectionCandidate[] = []
+    for (const movie of pool) {
+      if (used.has(movie.id) || (requireFamiliarity && remaining[movie.familiarity] <= 0)) continue
+      if (recent.has(movie.id)) repeats.push(movie)
+      else if (differentSeries(movie)) return movie
+      else sequel ??= movie
     }
-    if (previous.size) {
-      const fresh = candidates.filter(movie => !previous.has(movie.id))
-      if (fresh.length) candidates = fresh
-    }
+    if (sequel) return sequel
+    // Only a depleted pool needs to revisit earlier rounds, oldest first.
+    repeats.sort((a, b) => recent.get(b.id)! - recent.get(a.id)!)
+    return repeats.find(differentSeries) ?? repeats[0]
+  }
 
-    let bestScore = -1
-    const strongest: SelectionCandidate[] = []
-    for (const candidate of candidates) {
-      const candidateScore = score(candidate)
-      if (candidateScore > bestScore) {
-        bestScore = candidateScore
-        strongest.length = 0
-      }
-      if (candidateScore === bestScore) strongest.push(candidate)
-    }
-    const index = ((rotation % strongest.length) + strongest.length) % strongest.length
-    const candidate = strongest[index]
+  function take(pool: SelectionCandidate[]): Movie | undefined {
+    const candidate = choose(pool, true) ?? choose(pool, false)
+    if (!candidate) return
+    if (remaining[candidate.familiarity] <= 0) expanded = true
+    const series = movieSeriesKey(candidate)
+    if (series) usedSeries.add(series)
     const { imdbId: _imdbId, ...movie } = candidate
-    movies.push(movie)
-    available.splice(available.indexOf(candidate), 1)
+    used.add(movie.id)
     remaining[movie.familiarity]--
-    for (const genre of movie.genres) coverage.set(genre, (coverage.get(genre) ?? 0) + 1)
+    return movie
+  }
+  const selected = order.map(({ index, pool }) => ({ index, movie: take(pool) }))
+  selected.sort((a, b) => a.index - b.index)
+  const movies = selected.flatMap(({ movie }) => movie ? [movie] : [])
+  while (movies.length < roundSize) {
+    const movie = take(matching) ?? take(other)
+    if (!movie) break
+    expanded = true
+    movies.push(movie)
   }
 
   return { movies, expanded }

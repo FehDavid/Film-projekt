@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 import { letterboxdYears, firstCatalogYear, minimumFeatureMinutes } from '../../shared/movie-catalog-policy.js'
 import type { RoomSnapshot, RoomStage, RoundSnapshot, StartRoomRequest } from '../../shared/rooms.js'
 import { roundSize, selectMovies } from '../../src/catalog.js'
+import { recentMovieLimit } from '../../src/movie-types.js'
 import type { Movie, MovieSelection, Preference } from '../../src/catalog.js'
 import { getResults } from '../../src/results.js'
 import type { Ballot, Vote } from '../../src/results.js'
@@ -148,6 +149,28 @@ export class Rooms {
     this.connections.disconnectMember?.(code, hash)
     this.publishChange(code, revision)
     if (metadataQueued) this.metadata.wake()
+  }
+
+  async removeLobbyParticipant(code: string, hash: string, revision: number, participantId: string): Promise<RoomSnapshot> {
+    const { departed, snapshot } = await this.transaction(async client => {
+      const room = await this.lockRoom(client, code)
+      const host = await this.requireMember(client, code, hash)
+      if (host.role !== 'host') throw new RoomError('HOST_ONLY')
+      if (room.stage !== 'lobby') throw new RoomError('ROOM_STARTED')
+      if (room.revision !== revision) throw new RoomError('ROOM_CHANGED')
+
+      const { rows: [departed] } = await client.query<{ hash: string }>(
+        `UPDATE film_app.participants SET left_at = now()
+         WHERE room_id = $1 AND id = $2 AND role = 'guest' AND left_at IS NULL
+         RETURNING token_hash AS hash`, [room.id, participantId],
+      )
+      if (!departed) throw new RoomError('PARTICIPANT_NOT_REMOVABLE')
+      await this.bumpRevision(client, code, true)
+      return { departed, snapshot: await this.snapshot(client, code, hash) }
+    })
+    this.connections.disconnectMember?.(code, departed.hash)
+    this.publishChange(code, snapshot.revision)
+    return snapshot
   }
 
   closeRound(code: string, hash: string, roundId: string): Promise<RoomSnapshot> {
@@ -576,7 +599,14 @@ export class Rooms {
     const preferences = participants.filter(participant => !participant.removed).map(participant => participant.preference)
     if (!preferences.every(preference => preference !== null)) return false
 
-    const { movies, expanded } = await this.selectFromCatalog(client, preferences)
+    const { rows: recent } = await client.query<{ movieId: string }>(
+      `SELECT m.movie_id AS "movieId"
+       FROM film_app.rounds r JOIN film_app.round_movies m ON m.round_id = r.id
+       WHERE r.room_id = $1 AND r.superseded_at IS NOT NULL
+       ORDER BY r.superseded_at DESC, r.id, m.position LIMIT $2`,
+      [roomId, recentMovieLimit],
+    )
+    const { movies, expanded } = await this.selectFromCatalog(client, preferences, recent.map(m => m.movieId))
     await client.query(
       `INSERT INTO film_app.round_movies (round_id, position, movie_id, movie)
        SELECT $1, position::int, movie ->> 'id', movie

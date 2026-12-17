@@ -81,7 +81,9 @@ test('Render serves the built frontend and the API on one hardened origin', asyn
   try {
     await mkdir(join(dist, 'assets'))
     await Promise.all([
-      writeFile(join(dist, 'index.html'), '<title>Filmest</title>'),
+      writeFile(join(dist, 'index.html'), '<head><title>Filmest</title>' +
+        '<meta property="og:image" content="http://localhost:5173/banner.jpg" />' +
+        '<meta name="twitter:image" content="http://localhost:5173/banner.jpg" /></head>'),
       writeFile(join(dist, 'assets', 'index-A1234567.js'), 'void 0'),
     ])
     const app = await createApp({ pool, publicOrigin: origin, roomSessionSecret: 'a'.repeat(64), production: true, renderDist: dist })
@@ -90,7 +92,14 @@ test('Render serves the built frontend and the API on one hardened origin', asyn
       const base = await app.getUrl()
       const page = await fetch(`${base}/?room=test`)
       assert.equal(page.status, 200)
-      assert.match(await page.text(), /<title>Filmest<\/title>/)
+      const html = await page.text()
+      assert.match(html, /<title>Filmest<\/title>/)
+      assert(html.includes(`property="og:url" content="${origin}/?room=test"`))
+      assert(html.includes(`property="og:image" content="${origin}/banner.jpg"`))
+      assert(html.includes(`name="twitter:image" content="${origin}/banner.jpg"`))
+      const home = await (await fetch(`${base}/?room=%22bad&tracking=ignored`)).text()
+      assert(home.includes(`property="og:url" content="${origin}/"`))
+      assert.doesNotMatch(home, /localhost|bad|tracking/)
       assert.equal(page.headers.get('cache-control'), 'no-cache')
       const policy = page.headers.get('content-security-policy') ?? ''
       assert.match(policy, /img-src[^;]+image\.reeldb\.io[^;]+image\.tmdb\.org/)

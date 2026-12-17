@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { relative, sep } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
 import type { NestExpressApplication } from '@nestjs/platform-express'
 import helmet from 'helmet'
 
@@ -36,7 +37,23 @@ export function configureProductionHttp(
   })
 }
 
-export function configureRenderFrontend(app: NestExpressApplication, dist: string, checkDatabase: () => Promise<unknown>): void {
+export function configureRenderFrontend(app: NestExpressApplication, dist: string, origin: URL, checkDatabase: () => Promise<unknown>): void {
+  // Use the configured HTTPS origin even if the frontend was built before the domain was assigned.
+  const html = readFileSync(join(dist, 'index.html'), 'utf8').replace(
+    /(<meta (?:property="og:image(?::secure_url)?"|name="twitter:image") content=")https?:\/\/[^/"]+/g,
+    (_, prefix) => prefix + origin.origin,
+  )
+  const page = (request: IncomingMessage, response: ServerResponse) => {
+    const url = new URL('/', origin)
+    const room = new URLSearchParams(request.url?.split('?')[1]).get('room')
+    if (room && /^[a-z0-9_-]{1,64}$/i.test(room)) url.searchParams.set('room', room)
+    response.setHeader('Cache-Control', 'no-cache')
+    response.setHeader('Content-Type', 'text/html; charset=utf-8')
+    response.end(html.replace('</head>', () => `<meta property="og:url" content="${url.href}" /></head>`))
+  }
+  app.getHttpAdapter().get('/', page)
+  app.getHttpAdapter().get('/index.html', page)
+
   let pending: Promise<boolean> | undefined
   let checkedUntil = -Infinity
   let databaseReady = false

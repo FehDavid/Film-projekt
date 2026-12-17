@@ -1,8 +1,9 @@
 import { Body, ValidationPipe, type ArgumentMetadata, type Type as NestType } from '@nestjs/common'
 import { Type } from 'class-transformer'
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsString, Min,
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsString, Max, Min,
   ValidateIf, ValidateNested } from 'class-validator'
 import type { Vote } from '../../src/results.js'
+import { recentMovieLimit } from '../../src/movie-types.js'
 import { RoomError } from './room-input.js'
 
 class RoomBodyPipe extends ValidationPipe {
@@ -43,6 +44,13 @@ export class RoundActionBody {
   roundId!: string
 }
 
+export class LobbyRemovalBody {
+  @IsInt()
+  @Min(0)
+  @Max(Number.MAX_SAFE_INTEGER)
+  revision!: number
+}
+
 export class RoomPreferenceBody {
   @IsArray()
   @ArrayMinSize(1)
@@ -75,7 +83,7 @@ export class SoloRoundBody {
 
   @ValidateIf((body: SoloRoundBody) => body.excludeMovieIds !== undefined)
   @IsArray()
-  @ArrayMaxSize(10)
+  @ArrayMaxSize(recentMovieLimit)
   @IsString({ each: true })
   excludeMovieIds?: string[]
 }

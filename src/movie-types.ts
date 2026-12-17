@@ -34,6 +34,7 @@ export interface Movie {
 }
 
 export const roundSize = 10
+export const recentMovieLimit = 5 * roundSize
 
 export interface MovieSelection {
   metadata?: MovieMetadataById

@@ -1,6 +1,6 @@
 import type { MovieMetadataById } from '../shared/movie-metadata'
-import { isFamiliarity, isGenre, isMovie, isMovieMetadataById, isRecord } from './movie-data'
-import { roundSize, type Familiarity, type Movie, type MovieSelection, type Preference } from './movie-types'
+import { isFamiliarity, isGenre, isMovie, isMovieId, isMovieMetadataById, isRecord } from './movie-data'
+import { recentMovieLimit, roundSize, type Familiarity, type Movie, type MovieSelection, type Preference } from './movie-types'
 import { votes, type Vote } from './results'
 
 export type PlayMode = 'solo' | 'group'
@@ -18,6 +18,20 @@ export interface Session {
 }
 
 const storageKey = 'ma-nalam-film-session-v1'
+const recentKey = 'ma-nalam-film-recent-v1'
+
+// Keep five rounds of IDs in this tab, independently of the current ballot.
+function readSoloHistory(): string[] {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(recentKey) ?? '[]')
+    if (Array.isArray(saved) && saved.length <= recentMovieLimit && saved.every(id => isMovieId(id) && id.length <= 64)) return saved
+  } catch { /* Storage may be disabled. The current round is still available. */ }
+  return []
+}
+
+export function recentSoloMovieIds(current: readonly Movie[] = []): string[] {
+  return [...new Set([...current.map(movie => movie.id), ...readSoloHistory()])].slice(0, recentMovieLimit)
+}
 
 function isSession(value: unknown): value is Session {
   if (!isRecord(value) || value.mode !== 'solo') return false
@@ -73,5 +87,7 @@ export function saveSession(session: Session | null) {
 export async function beginVoting(session: Session, offset = session.offset, selection?: MovieSelection): Promise<Session> {
   if (!selection) throw new Error('Selection unavailable')
   const { movies, expanded, metadata } = selection
+  const history = [...movies.map(movie => movie.id), ...readSoloHistory()].slice(0, recentMovieLimit)
+  try { sessionStorage.setItem(recentKey, JSON.stringify(history)) } catch { /* Optional history. */ }
   return { ...session, movies, expanded, metadata, offset, stage: 'voting', ballots: {} }
 }

@@ -166,6 +166,10 @@ export async function removeRoundParticipant(code: string, token: string, roundI
   return requestRoom(`${roomPath(code)}/round-participants/${encodeURIComponent(participantId)}`, 'DELETE', token, { roundId }, signal)
 }
 
+export async function removeLobbyParticipant(code: string, token: string, revision: number, participantId: string, signal?: AbortSignal) {
+  return requestRoom(`${roomPath(code)}/participants/${encodeURIComponent(participantId)}`, 'DELETE', token, { revision }, signal)
+}
+
 export async function pingRoomPresence(code: string, token: string, signal?: AbortSignal) {
   return requestRoomEmpty(`${roomPath(code)}/presence`, 'POST', token, undefined, signal)
 }

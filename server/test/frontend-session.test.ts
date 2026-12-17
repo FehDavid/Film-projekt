@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { beginVoting, loadSession, newSession, saveSession } from '../../src/session.js'
+import { beginVoting, loadSession, newSession, recentSoloMovieIds, saveSession } from '../../src/session.js'
 
 import { catalog } from '../../src/catalog.js'
 
@@ -16,12 +16,36 @@ function mockSessionStorage() {
   Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
     getItem: (key: string) => data.get(key) ?? null,
     setItem: (key: string, value: string) => data.set(key, value),
+    removeItem: (key: string) => data.delete(key),
   } })
   return function restore() {
     if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
     else Reflect.deleteProperty(globalThis, 'sessionStorage')
   }
 }
+
+test('returning home retains the last 50 solo film IDs without retaining the old ballot', async context => {
+  context.after(mockSessionStorage())
+  for (let i = 0; i < 6; i++) {
+    const movies = legacyRound.movies.map((m, j) => ({ ...m, id: 'movie-' + (i * 10 + j) }))
+    await beginVoting(newSession(), 0, { movies, expanded: false })
+    saveSession(null)
+    assert.equal(loadSession(), null)
+  }
+  const ids = recentSoloMovieIds()
+  assert.equal(ids.length, 50)
+  assert.equal(ids[0], 'movie-50')
+  assert.equal(ids.at(-1), 'movie-19')
+  assert(!ids.includes('movie-0'))
+})
+
+test('a repeated solo list still counts as one of the five most recent rounds', async context => {
+  context.after(mockSessionStorage())
+  const older = legacyRound.movies.map(movie => ({ ...movie, id: 'old-' + movie.id }))
+  await beginVoting(newSession(), 0, { movies: older, expanded: false })
+  for (let i = 0; i < 5; i++) await beginVoting(newSession(), i, legacyRound)
+  assert.deepEqual(recentSoloMovieIds(), legacyRound.movies.map(movie => movie.id))
+})
 
 test('discard a saved voting session that has no films left to display', context => {
   context.after(mockSessionStorage())

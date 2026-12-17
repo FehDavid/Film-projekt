@@ -115,7 +115,7 @@ export async function createApp({ pool, publicOrigin, reeldbApiKey, metadataFetc
   })
   configureProductionHttp(app, origin, production, Boolean(renderDist))
   app.use(limits.http)
-  if (renderDist) configureRenderFrontend(app, renderDist, () => pool.query('SELECT 1'))
+  if (renderDist) configureRenderFrontend(app, renderDist, origin, () => pool.query('SELECT 1'))
   app.useGlobalFilters(new RoomExceptionFilter(app.get(HttpAdapterHost), monitor))
   await app.init()
   events.attach(app.getHttpServer(), origin.origin, rooms, limits, production, monitor)

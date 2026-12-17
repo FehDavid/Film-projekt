@@ -17,7 +17,8 @@ Az eredeti 5000-es tervből öt hely üresen maradt, négy új címet kihagytunk
 | 7 | Excel-fájlok | 3/3 fő fájl kész |
 | 8 | Magyar leírások | 3000/3000 helyben beolvasva |
 | 9 | Éles import | Kész, 4991 aktív film visszaellenőrizve |
-| 10 | Tesztelés és optimalizálás | Folyamatban |
+| 10 | Tesztelés és optimalizálás | Helyi tesztek készen, [kézi próba következik](teszteles.md#kézi-próba) |
+| 11 | Várószoba és arányos filmválogatás | [Helyben ellenőrizve](teszteles.md#várószoba-és-arányos-filmválogatás) |
 
 ### 0–1. Dokumentáció és kiindulási állapot
 
@@ -156,8 +157,17 @@ Az öt további hely a tulajdonos kérésére kimarad.
 ### 10. Tesztek és optimalizálás
 
 - [x] A régi és az új kínálattal is 1000 szimulált egyéni és társas válogatás sikerült mind a 12 műfajban. A helyi válogatás medián ideje 1,29-ről 4,79 ms-ra változott, a 95. percentilis 2,02-ről 7,90 ms-ra.
-- [ ] Válaszidők és adatforgalom összehasonlítása a régi és új mérettel, szükség szerint optimalizálás.
-- [ ] Egyéni és társas kör, Top 3, mobil és asztali próba, tesztcsomagok és production build.
+- [x] A [helyi mérések](teszteles.md) szerint az 4991 filmes katalógusban a műfaji előszűrés az egyéni válogatás p95 válaszidejét 331-ről 46 ms-ra, az adatbázisból érkező adatmennyiséget 75,6%-kal csökkentette. Az eredeti és az előszűrt válogatás mind a 894 beállításnál azonos sorrendet adott az újraválogatáskor is.
+- [x] 2026. december 16. – 193 alkalmazásteszt, 6 Excel-teszt és a production build sikerült. A Chrome és az Edge 12 képernyőméreten teljesítette a próbákat. Mindkét tízfős tesztben sikerült mind a 100 szavazat és az eredmények egyezése. A mobilos Top 3 a korábban letöltött posztereket használta.
+- [ ] [Valódi készülékek és hálózatok kézi próbája](teszteles.md#kézi-próba) a tesztelt verzióval. Az éles szolgáltatás sebessége helyi mérésből nem állapítható meg.
+
+### 11. Várószoba és arányos filmválogatás
+
+- [x] A várószobában a házigazda megerősítéssel eltávolíthat aktív vagy lekapcsolódott vendéget. Ellenőriztük a jogosultságot, a megszakítást, az újracsatlakozást és az új kör elindítását.
+- [x] A 3–1–1 műfaji szavazat 100 próbából 100-szor teljesítette a 6–2–2 elosztást. A több műfajú film helyét egyszer számoltuk. A két külön háromműfajos választás 100 próbája is sikerült.
+- [x] Mind a 12 műfajnál és mindhárom ismertségi módban öt körön át 50 különböző cím szerepelt. Egy listán belül nem ismétlődött felismert filmsorozat. A legutóbbi öt lista kezelését egyéni és közös módban hét körön keresztül is ellenőriztük.
+- [x] Emulált érintőképernyőn a Thriller kijelölésének visszavonása után a szín is visszaállt. A körök kezdetén a gombok egységesen kijelöletlenek voltak.
+- [x] 2026. december 17-én mind a 210 alkalmazásteszt, a 6 Excel-teszt, a TypeScript-ellenőrzés és a build sikerült. A változtatásokat helyben teszteltük. Élesítés nem történt.
 
 ## Költség és idő
 

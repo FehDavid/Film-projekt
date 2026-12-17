@@ -160,6 +160,13 @@ test('validates room input and never accepts the issuance key or extra socket id
   }
 })
 
+function disconnected(socket: ReturnType<typeof connect>) {
+  return new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for room disconnection')), 3000)
+    socket.once('disconnect', reason => { clearTimeout(timer); resolve(reason) })
+  })
+}
+
 test('authorizes lifecycle routes and disconnects room sockets after host deletion', async () => {
   const { host, guests: [guest], path, roundId } = await prepareRound(1)
   const code = path.slice(1)
@@ -173,15 +180,48 @@ test('authorizes lifecycle routes and disconnects room sockets after host deleti
     assert.equal((await room('POST', `${path}/close`, host, { roundId })).stage, 'closed')
     await closed
     await expectError('PREFERENCES_LOCKED', request('PUT', `${path}/preferences`, guest.token, { ...hostPreference, roundId }))
-    const disconnected = new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Timed out waiting for room disconnection')), 3000)
-      socket.once('disconnect', reason => { clearTimeout(timer); resolve(reason) })
-    })
+    const removed = disconnected(socket)
     assert.equal((await request('DELETE', path, host)).status, 204)
-    assert.equal(await disconnected, 'io server disconnect')
+    assert.equal(await removed, 'io server disconnect')
     await expectError('ROOM_NOT_FOUND', request('GET', path))
   } finally {
     socket.disconnect()
+  }
+})
+
+test('only the host can remove a guest in the current lobby and revoke that membership', async () => {
+  const { host, guests: [guest, other], path, roundId } = await prepareRound(2)
+  const remove = `${path}/participants/${guest.id}`
+  const current = await room('GET', path, host)
+  await expectError('ROOM_STARTED', request('DELETE', remove, host, { revision: current.revision }))
+  const lobby = await room('POST', `${path}/restart`, host, { roundId })
+  const body = { revision: lobby.revision }
+  await expectError('AUTH_REQUIRED', request('DELETE', remove, undefined, body))
+  await expectError('HOST_ONLY', request('DELETE', remove, other.token, body))
+  await expectError('INVALID_INPUT', request('DELETE', remove, host, {}))
+  await expectError('INVALID_INPUT', request('DELETE', remove, host, { ...body, role: 'host' }))
+  await expectError('ROOM_CHANGED', request('DELETE', remove, host, { revision: current.revision }))
+  await expectError('PARTICIPANT_NOT_REMOVABLE', request('DELETE', `${path}/participants/${lobby.viewer!.id}`, host, body))
+  const kicked = connect(lobby.code, guest.token)
+  const remaining = connect(lobby.code, other.token)
+  try {
+    await Promise.all([connected(kicked), connected(remaining)])
+    const [updated, reason, event] = await Promise.all([
+      room('DELETE', remove, host, body), disconnected(kicked), change(remaining),
+    ])
+    assert.equal(reason, 'io server disconnect')
+    assert.deepEqual(event, { revision: lobby.revision + 1 })
+    assert.equal(updated.revision, event.revision)
+    assert.deepEqual(updated.participants, lobby.participants.filter(p => p.id !== guest.id))
+    await expectError('AUTH_REQUIRED', request('GET', path, guest.token))
+    await expectError('AUTH_REQUIRED', request('POST', `${path}/presence`, guest.token))
+    await expectError('ROOM_CHANGED', request('POST', `${path}/start`, host, body))
+    const next = await room('POST', `${path}/start`, host, { revision: updated.revision })
+    assert.equal(next.round?.participants.length, 2)
+    assert(!next.round.participants.some(p => p.id === guest.id))
+  } finally {
+    kicked.disconnect()
+    remaining.disconnect()
   }
 })
 
@@ -307,6 +347,8 @@ test('starts a solo round from the database catalog and reuses the list on retry
   const requestId = randomUUID()
   const preference = { genres: ['crime', 'scifi', 'romance'], familiarity: 'known' }
   assert.equal((await start({ requestId: 'bad', preference })).status, 400)
+  const tooMany = Array.from({ length: 51 }, (_, i) => 'complete-' + (i + 1))
+  assert.equal((await start({ requestId, preference, excludeMovieIds: tooMany })).status, 400)
   const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
   await owner.connect()
   try {
@@ -381,9 +423,10 @@ test('a sparse genre keeps its matches and fills the rest of a round from the co
   await owner.connect()
   try {
     await owner.query("UPDATE film_app.movie_catalog SET genres = ARRAY['crime'] WHERE id IN ('complete-1','complete-2')")
+    const excludeMovieIds = Array.from({ length: 50 }, (_, i) => 'complete-' + (i + 3))
     const response = await fetch(`${baseUrl}/api/movies/solo-rounds`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId: randomUUID(), preference: { genres: ['crime'], familiarity: 'any' } }),
+      body: JSON.stringify({ requestId: randomUUID(), preference: { genres: ['crime'], familiarity: 'any' }, excludeMovieIds }),
     })
     assert.equal(response.status, 200)
     const round = await response.json()
@@ -391,6 +434,7 @@ test('a sparse genre keeps its matches and fills the rest of a round from the co
     const ids = round.movies.map((movie: { id: string }) => movie.id)
     assert.equal(new Set(ids).size, 10)
     assert.deepEqual(ids.slice(0, 2).sort(), ['complete-1', 'complete-2'])
+    assert(ids.every((id: string) => !excludeMovieIds.includes(id)))
   } finally {
     await owner.query("UPDATE film_app.movie_catalog SET genres = ARRAY['horror','comedy','adventure'] WHERE id IN ('complete-1','complete-2')")
     await owner.end()
@@ -542,6 +586,8 @@ test('restarts the same invite with a selected roster and rejects writes for its
   await room('PUT', `${path}/preferences`, host, { ...hostPreference, roundId: next.roundId })
   await room('PUT', `${path}/preferences`, first.token, { ...guestPreference, roundId: next.roundId })
   const nextList = await room('GET', path, host)
+  const previousIds = new Set(list.round!.movies.map(m => m.id))
+  assert(nextList.round!.movies.every(m => !previousIds.has(m.id)))
   const nextVotePath = `${path}/votes/${encodeURIComponent(nextList.round!.movies[0].id)}`
   await expectError('ROOM_CHANGED', request('PUT', nextVotePath, host, { vote: 'watch', roundId }))
   assert.deepEqual(await room('GET', path, host), nextList)

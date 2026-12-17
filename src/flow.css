@@ -82,7 +82,6 @@
 }
 .choice-button { font-size: 0.92rem; overflow-wrap: anywhere; }
 
-.choice-button:hover:not(:disabled), .familiarity-option:hover { color: var(--accent); }
 .choice-button[aria-pressed="true"], .familiarity-option[aria-pressed="true"] {
   background: color-mix(in srgb, var(--accent) 9%, var(--background));
   color: var(--accent);
@@ -298,6 +297,8 @@
 }
 
 @media (hover: hover) {
+  .choice-button:hover:not(:disabled),
+  .familiarity-option:hover:not(:disabled),
   .vote-button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 0.2em; }
 }
 

@@ -1,5 +1,5 @@
 import { Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put } from '@nestjs/common'
-import { EmptyRoomBody, NicknameBody, RoomBody, RoundActionBody, RoundPreferenceBody, StartRoomBody, VoteBody } from './room-dto.js'
+import { EmptyRoomBody, LobbyRemovalBody, NicknameBody, RoomBody, RoundActionBody, RoundPreferenceBody, StartRoomBody, VoteBody } from './room-dto.js'
 import { bearerHash, readMovieId, readNickname, readParticipantId, readPreference, readRoundId, readStartRoom,
   readVote, roomCode, tokenHash } from './room-input.js'
 import { ROOM_RATE_LIMITS, type RoomRateLimits } from './room-rate-limits.js'
@@ -64,6 +64,16 @@ export class RoomsController {
   @HttpCode(204)
   leave(@Param('code') code: string, @Headers('authorization') authorization: string | undefined, @RoomBody(EmptyRoomBody) _body: EmptyRoomBody) {
     return this.rooms.leave(roomCode(code), bearerHash(authorization))
+  }
+
+  @Delete(':code/participants/:participantId')
+  removeLobbyParticipant(
+    @Param('code') code: string,
+    @Headers('authorization') authorization: string | undefined,
+    @Param('participantId') participantId: string,
+    @RoomBody(LobbyRemovalBody) body: LobbyRemovalBody,
+  ) {
+    return this.rooms.removeLobbyParticipant(roomCode(code), bearerHash(authorization), body.revision, readParticipantId(participantId))
   }
 
   @Post(':code/close')

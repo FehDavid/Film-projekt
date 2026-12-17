@@ -1,6 +1,16 @@
 # Ma nálam film
 
-Az egyéni szavazás a `npm run dev` paranccsal a helyi tartalék katalógusról is működik. A bővített katalógust, a posztereket és az IMDb-pontszámokat a NestJS szerver a Supabase PostgreSQL-adatbázisból szolgálja ki. Társas módban minden résztvevő ugyanarról a tíz filmről szavaz a saját eszközén. Az utolsó szavazat után legfeljebb három filmet ajánlunk a szavazatok alapján.
+Az egyéni és a társas játékhoz is szükség van a NestJS szerverre. A katalógust, a poszterek hivatkozásait és az IMDb-pontszámokat a PostgreSQL-adatbázisból szolgálja ki. Társas módban minden résztvevő ugyanarról a tíz filmről szavaz a saját eszközén. Az utolsó szavazat után legfeljebb három filmet ajánlunk a szavazatok alapján.
+
+## Hogyan áll össze a tízes lista?
+
+Mindenki egy szavazatot oszt el egyenlően az általa választott egy–három műfaj között. Ha hárman horrort, egyvalaki vígjátékot és egyvalaki akciót kér, a cél hat horror-, két vígjáték- és két akciófilm. Egy több műfajú film egy helyet foglal, az adatlapján minden címkéje megmarad. A kerekítés után fennmaradó helyeket a legnagyobb törtrészek kapják, döntetlennél sorsolunk.
+
+Az ismertség arányát külön számoljuk. A „Jöhet mindkettő” fél szavazatot ad mindkét csoportnak. Ha mindkét csoportra érkezik igény, legalább egy-egy helyet kapnak, amennyiben van megfelelő film.
+
+A válogatás az előző öt lista címeit kerüli, egyéni módban ugyanazon a böngészőlapon, társas módban ugyanabban a szobában. A régi szobakörök 24 óra után törlődnek. Egy listán belül a felismert filmsorozatokból lehetőleg csak egy rész kerül be. Ha kevés a megfelelő cím, a rendszer először a régebben ajánlott filmeket veszi újra figyelembe.
+
+A várószobában a házigazda az **Eltávolítás** gombbal és megerősítéssel felszabadíthatja egy vendég helyét. A vendég később a meghívóval újra csatlakozhat. A már elindított játékban a **Kihagyás** csak az adott körre érvényes.
 
 ## Adatbázis beállítása
 

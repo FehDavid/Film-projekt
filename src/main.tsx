@@ -8,10 +8,10 @@ import { requestSoloRound, useRoundMetadata } from './movie-api'
 import { getResults, votes, type RankedMovieResult, type RoundResult, type Vote } from './results'
 import {
   closeRoom, createRoom, deleteRoom, forgetRoomToken, getRoom, joinRoom, leaveRoom, readRoomToken,
-  removeRoundParticipant, restartRoom, RoomError, setRoomNickname, startRoom, submitRoomPreference, submitRoomVote,
+  removeLobbyParticipant, removeRoundParticipant, restartRoom, RoomError, setRoomNickname, startRoom, submitRoomPreference, submitRoomVote,
 } from './room-api'
 import { terminalRoomError, useRoomUpdates, type TerminalRoomError } from './room-updates'
-import { beginVoting, loadSession, newSession, saveSession, type PlayMode, type Session } from './session'
+import { beginVoting, loadSession, newSession, recentSoloMovieIds, saveSession, type PlayMode, type Session } from './session'
 import { AppErrorBoundary } from './app-error-boundary'
 import '@fontsource/barlow-condensed/latin-700.css'
 import '@fontsource/barlow-condensed/latin-ext-700.css'
@@ -133,7 +133,7 @@ function App() {
       </div>
       <ol>
         <li><strong>Válassz játékmódot, majd nyomd meg a Kezdés gombot.</strong> Társas módban a vendégek meghívóval és becenévvel csatlakoznak. A kört a házigazda indítja.</li>
-        <li><strong>Add meg, milyen filmet keresel.</strong> Válassz műfajt és jelöld be, mennyire ismert filmet szeretnél.</li>
+        <li><strong>Add meg, milyen filmet keresel.</strong> Válassz legfeljebb három műfajt. A szavazatod egyenlően oszlik meg köztük. A tíz helyet a szavazatok arányában osztjuk el. Egy több műfajú film is csak egy helyet foglal. Az ismert és a kevésbé ismert filmek arányát külön számoljuk. A „Jöhet mindkettő” fele-fele arányban számít.</li>
         <li><strong>Szavazz a tíz filmre.</strong> A Tovább gombbal mentsd a választásod. Az utolsó filmnél válaszd a Szavazás befejezése gombot. A kör végén látod az eredményt.</li>
       </ol>
     </dialog>
@@ -214,7 +214,7 @@ function FilmFlow({ session, update, home }: FlowProps) {
     setSelectionFailed(false)
 
     try {
-      const previousIds = stage === 'results' ? movies.map(movie => movie.id) : []
+      const previousIds = recentSoloMovieIds(movies)
       const selection = await requestSoloRound({ genres: preference.genres, familiarity }, request.signal, previousIds)
       if (request.signal.aborted) return
       const next = await beginVoting(session, nextOffset, selection)
@@ -349,8 +349,9 @@ function VoteControls({ onConfirm, last, saving = false }: { onConfirm: (vote: V
   </>
 }
 
-type RoomAction = 'nickname' | 'start' | 'restart' | 'preference' | 'removal' | 'vote' | 'close' | 'leave' | 'delete'
+type RoomAction = 'nickname' | 'start' | 'restart' | 'preference' | 'removal' | 'lobbyRemoval' | 'vote' | 'close' | 'leave' | 'delete'
 type RoomConfirmation = { kind: 'restart' | 'close'; roundId: string } | { kind: 'leave' | 'delete' } |
+  { kind: 'lobbyRemoval'; revision: number; participantId: string; nickname: string } |
   { kind: 'removal'; roundId: string; participantId: string; nickname: string }
 
 interface RoomFlowProps {
@@ -506,6 +507,9 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
       if (action === 'preference' && errorCode === 'INVALID_INPUT') {
         message = 'Válassz egy–három műfajt, és add meg, mennyire ismert filmet keresel.'
       }
+      if (action === 'lobbyRemoval' && errorCode === 'PARTICIPANT_NOT_REMOVABLE') {
+        message = 'Ez a vendég már nincs a várószobában.'
+      }
       const terminal = terminalRoomError(error)
       if (terminal && (terminal !== 'AUTH_REQUIRED' || action !== 'nickname' || viewer)) {
         handleTerminal(terminal)
@@ -587,6 +591,12 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
         void runRoomAction('restart', signal => restartRoom(code, token, confirmation.roundId, signal),
           next => next.stage === 'lobby')
         break
+      case 'lobbyRemoval': {
+        const { participantId, revision } = confirmation
+        void runRoomAction('lobbyRemoval', signal => removeLobbyParticipant(code, token, revision, participantId, signal),
+          next => !next.participants.some(participant => participant.id === participantId))
+        break
+      }
       case 'removal': {
         const { participantId } = confirmation
         void runRoomAction('removal', signal => removeRoundParticipant(code, token, confirmation.roundId, participantId, signal),
@@ -684,7 +694,13 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
         {snapshot.participants.length > 0 && <ul className="participant-list">
           {snapshot.participants.map(participant => <li key={participant.id}>
             <strong>{participant.nickname}</strong>
-            <span className="participant-tag">{participant.role === 'host' ? 'Házigazda' : 'Vendég'}{participant.id === viewer.id ? ' · Te' : ''}</span>
+            <div className="participant-actions">
+              <span className="participant-tag">{participant.role === 'host' ? 'Házigazda' : 'Vendég'}{participant.id === viewer.id ? ' · Te' : ''}</span>
+              {host && participant.role === 'guest' &&
+                <button className="button secondary" disabled={busy} aria-label={`${participant.nickname} eltávolítása a szobából`}
+                  onClick={() => setConfirmation({ kind: 'lobbyRemoval', revision: snapshot.revision,
+                    participantId: participant.id, nickname: participant.nickname })}>Eltávolítás</button>}
+            </div>
           </li>)}
         </ul>}
         {host && <div className="flow-actions">
@@ -732,6 +748,8 @@ function confirmationText(confirmation: RoomConfirmation, completed: boolean) {
     case 'close': return ['Lezárod ezt a kört?', 'A közös szavazás véget ér. Később új kört indíthatsz.', 'Kör lezárása']
     case 'delete': return ['Törlöd ezt a szobát?', 'A szoba mindenkinél bezárul, és a meghívó érvényét veszti.', 'Szoba törlése']
     case 'leave': return ['Kilépsz a szobából?', 'A többiek nélküled folytathatják a közös kört.', 'Kilépés']
+    case 'lobbyRemoval': return [`${confirmation.nickname} eltávolítása a szobából?`,
+      'A helye felszabadul. A meghívóval később újra csatlakozhat.', 'Eltávolítás']
     case 'removal': return [`${confirmation.nickname} kihagyása?`, 'A vendég a következő körben újra játszhat.', 'Kihagyás']
     case 'restart': return ['Vissza a várószobába?', completed
       ? 'Az új kört ugyanazzal a meghívóval indíthatjátok.'

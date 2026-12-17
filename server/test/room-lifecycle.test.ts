@@ -95,6 +95,53 @@ test('charges admission only when inserting a new member', async () => {
   await assert.rejects(rooms.join(code, newHash(), 'Guest', rejectAdmission), { code: 'ROOM_STARTED' })
 })
 
+test('lobby removal frees the last guest seat without touching other rooms or banning a new join', async () => {
+  const host = newHash()
+  const { code } = await rooms.create(host)
+  await rooms.rename(code, host, 'Host')
+  const guest = newHash()
+  const lobby = await rooms.join(code, guest, 'Guest')
+  const other = await rooms.create(newHash())
+  const elsewhere = await rooms.join(other.code, newHash(), 'Guest')
+  const target = lobby.viewer!.id
+  await assert.rejects(rooms.removeLobbyParticipant(code, host, lobby.revision, elsewhere.viewer!.id),
+    { code: 'PARTICIPANT_NOT_REMOVABLE' })
+  const updated = await rooms.removeLobbyParticipant(code, host, lobby.revision, target)
+  assert.equal(updated.stage, 'lobby')
+  assert.equal(updated.participants.length, 1)
+  assert(disconnectedMembers.has(guest))
+  await assert.rejects(rooms.start(code, host, { revision: updated.revision }), { code: 'NOT_ENOUGH_PARTICIPANTS' })
+  const rejoined = await rooms.join(code, newHash(), 'Guest')
+  assert.notEqual(rejoined.viewer!.id, target)
+  assert.equal(rejoined.participants.length, 2)
+  await assert.rejects(rooms.removeLobbyParticipant(code, host, rejoined.revision, target),
+    { code: 'PARTICIPANT_NOT_REMOVABLE' })
+})
+
+test('restarting a room avoids exactly the last five lists, including abandoned ballots', async () => {
+  const { code, host, guests: [guest], roundId: first } = await group()
+  let roundId = first
+  const lists: string[][] = []
+  for (let i = 0; i < 7; i++) {
+    if (i) {
+      const lobby = await rooms.restart(code, host, roundId)
+      const next = await rooms.start(code, host, { revision: lobby.revision })
+      assert(next.roundId)
+      roundId = next.roundId
+    }
+    await rooms.submitPreference(code, host, roundId, preference)
+    const { round } = await rooms.submitPreference(code, guest, roundId, preference)
+    assert(round)
+    const ids = round.movies.map(movie => movie.id)
+    assert.equal(new Set(ids).size, 10)
+    const recent = new Set(lists.slice(-5).flat())
+    assert(ids.every(id => !recent.has(id)))
+    lists.push(ids)
+  }
+  // The fixture has exactly 60 titles. Only the first list is available again.
+  assert.deepEqual(new Set(lists[6]), new Set(lists[0]))
+})
+
 test('presence expires unfinished participants after the grace window and retains a viable round', async () => {
   const { code, host, guests: [remains, departs], roundId } = await group(2)
   await rooms.submitPreference(code, host, roundId, preference)

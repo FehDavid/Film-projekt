@@ -50,6 +50,8 @@ A `server/.env` fájl és az adminisztrátori `MIGRATION_DATABASE_URL` maradjon 
 
 Új szolgáltatásnál kattints a **Deploy Blueprint** gombra. Egyes felületeken a gomb neve **Apply**. Meglévő szolgáltatásnál a **filmest → Environment** oldalon állítsd be a mezőket, majd kattints a **Save, rebuild, and deploy** gombra. A két `VITE_` érték az új helyre kerülő adatkezelési tájékoztatóhoz használható. [Első Blueprint-telepítés](https://render.com/tutorials/firstdeploy/deploy-once-dashboard-or-mcp) · [Render Environment beállítások](https://render.com/docs/configure-environment-variables#in-the-render-dashboard)
 
+A megosztási előnézethez a Renderen futó szerver a `PUBLIC_ORIGIN`, ennek hiányában a `RENDER_EXTERNAL_URL` alapján állítja be a kép teljes HTTPS-címét. A szobameghívó megőrzi a szobakódot. A kép címe minden szobában ugyanaz.
+
 ### 4. Keresd meg a nyilvános linket és próbáld ki
 
 1. A telepítés folyamatjelzőjén nyisd meg a `filmest` szolgáltatást. A **Deploys** fülön várd meg, amíg a legfrissebb telepítés állapota **Live**. A megosztható `https://…onrender.com` címet a szolgáltatás fejlécéből másold ki. [A kiadás és a nyilvános cím helye](https://render.com/tutorials/firstdeploy/deploy-once-dashboard-or-mcp#where-to-check-the-deploy)
@@ -67,6 +69,8 @@ A `server/.env` fájl és az adminisztrátori `MIGRATION_DATABASE_URL` maradjon 
 | Hiányzik az üzemeltető neve vagy e-mail-címe | **filmest → Environment**. Ellenőrizd mindkét `VITE_PRIVACY_` mezőt, majd válaszd a **Save, rebuild, and deploy** lehetőséget. |
 
 ## Saját szerver Caddyval
+
+A build előtt állítsd be a `PUBLIC_ORIGIN=https://<domain>` értéket. A Vite ebből állítja össze a megosztott linkek előnézeti képének teljes címét. Domainváltáskor futtasd újra a buildet.
 
 A Caddy szolgálja ki a `dist` mappát, és ugyanazon a HTTPS-originen továbbítja az API- és Socket.IO-forgalmat a `127.0.0.1:3001` címen futó egyetlen NestJS-példánynak. A konfiguráció a Socket.IO polling kéréseit is továbbítja.
 
