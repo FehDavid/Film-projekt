@@ -1,5 +1,7 @@
 # Ma nálam film
 
+[UI/UX fejlesztési terv és haladás](docs/ui-ux/README.md)
+
 Az egyéni és a társas játékhoz is szükség van a NestJS szerverre. A katalógust, a poszterek hivatkozásait és az IMDb-pontszámokat a PostgreSQL-adatbázisból szolgálja ki. Társas módban minden résztvevő ugyanarról a tíz filmről szavaz a saját eszközén. Az utolsó szavazat után legfeljebb három filmet ajánlunk a szavazatok alapján.
 
 ## Hogyan áll össze a tízes lista?
