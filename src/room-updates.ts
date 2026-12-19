@@ -25,7 +25,7 @@ interface RoomSocket {
 interface RoomUpdateCallbacks {
   getRevision: () => number
   isSaving: () => boolean
-  onSnapshot: (snapshot: RoomSnapshot) => void
+  onSnapshot: (snapshot: RoomSnapshot, source: 'live' | 'restore') => void
   onTerminal: (error: TerminalRoomError) => void
   onHttpUnavailable: (unavailable: boolean) => void
   onLiveUnavailable: (unavailable: boolean) => void
@@ -51,6 +51,7 @@ export function subscribeRoomUpdates(
   let socketRetryDelay = pollDelay
   let socketRetryAt = 0
   let heartbeatInFlight = false
+  let restoring = false
 
   function reportTerminal(error: unknown) {
     const terminal = terminalRoomError(error)
@@ -81,18 +82,21 @@ export function subscribeRoomUpdates(
     }
 
     refreshing = true
+    const restoringRead = restoring
+    restoring = false
     const expectedRevision = announcedRevision
     let caughtUp = false
     try {
       const next = await getRoom(code, token, signal)
       if (signal.aborted) return
-      onSnapshot(next)
+      onSnapshot(next, restoringRead || restoring || document.hidden ? 'restore' : 'live')
       onHttpUnavailable(false)
       onLiveUnavailable(Boolean(token && !socket?.connected))
       caughtUp = next.revision >= expectedRevision
       if (caughtUp) retryDelay = pollDelay
     } catch (error) {
       if (signal.aborted || reportTerminal(error)) return
+      restoring = true
       onHttpUnavailable(true)
     } finally {
       refreshing = false
@@ -136,6 +140,7 @@ export function subscribeRoomUpdates(
   }
 
   function connected() {
+    restoring = true
     socketRetryAt = 0
     socketRetryDelay = pollDelay
     onLiveUnavailable(false)
@@ -143,11 +148,13 @@ export function subscribeRoomUpdates(
   }
 
   function disconnected() {
+    restoring = true
     onLiveUnavailable(true)
     void read()
   }
 
   function onVisibilityChange() {
+    restoring = true
     if (document.hidden) clearTimeout(timer)
     else {
       void heartbeat()

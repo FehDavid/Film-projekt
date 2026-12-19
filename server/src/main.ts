@@ -46,7 +46,7 @@ async function bootstrap(): Promise<void> {
     }
     let verified = false
     try {
-      await client.query(`SELECT 1 FROM film_app.rooms CROSS JOIN film_app.rounds CROSS JOIN film_app.round_movies
+      await client.query(`SELECT rooms.join_code FROM film_app.rooms CROSS JOIN film_app.rounds CROSS JOIN film_app.round_movies
         CROSS JOIN film_app.round_votes CROSS JOIN film_app.movie_catalog
         CROSS JOIN film_app.solo_movie_rounds CROSS JOIN film_app.movie_metadata
         CROSS JOIN film_app.movie_metadata_jobs CROSS JOIN film_app.reeldb_request_gate

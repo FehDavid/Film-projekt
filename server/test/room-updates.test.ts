@@ -31,7 +31,7 @@ function setup(context: TestContext, auth: string | null) {
   const document = Object.assign(new EventTarget(), { hidden: false })
   Object.defineProperty(globalThis, 'document', { configurable: true, value: document })
   const socket = new TestSocket()
-  const state = { applied: 2, revision: 2, reads: 0, saving: false, holdNextRead: false }
+  const state = { applied: 2, revision: 2, reads: 0, saving: false, holdNextRead: false, sources: [] as string[] }
   let finishRead: (() => void) | undefined
   context.mock.method(globalThis, 'fetch', async (path: string) => {
     if (path.endsWith('/presence')) return new Response(null, { status: 204 })
@@ -48,7 +48,10 @@ function setup(context: TestContext, auth: string | null) {
   const subscription = subscribeRoomUpdates(code, auth, {
     getRevision: () => state.applied,
     isSaving: () => state.saving,
-    onSnapshot: snapshot => { state.applied = snapshot.revision },
+    onSnapshot: (snapshot, source) => {
+      state.applied = snapshot.revision
+      state.sources.push(source)
+    },
     onTerminal: error => assert.fail(error),
     onHttpUnavailable: () => {},
     onLiveUnavailable: () => {},
@@ -107,6 +110,11 @@ test('reads after a socket reconnect even without a newer announced revision', a
   await setImmediate()
   assert.equal(state.applied, 3)
   assert.equal(state.reads, 3)
+  assert.deepEqual(state.sources, ['restore', 'restore', 'restore'])
+  state.revision = 4
+  socket.emit('room:changed', { revision: 4 })
+  await setImmediate()
+  assert.equal(state.sources.at(-1), 'live')
 })
 
 test('fetches a newer revision announced while an earlier snapshot is in flight', async context => {
@@ -124,4 +132,19 @@ test('fetches a newer revision announced while an earlier snapshot is in flight'
   await setImmediate()
   assert.equal(state.applied, 4)
   assert.equal(state.reads, 3)
+})
+
+test('treats both an interrupted read and its queued reconnect snapshot as restored', async context => {
+  const { state, socket, releaseRead } = setup(context, token)
+  await setImmediate()
+  state.holdNextRead = true
+  state.revision = 3
+  socket.emit('room:changed', { revision: 3 })
+  socket.disconnect()
+  state.revision = 4
+  socket.connect()
+  releaseRead()
+  await setImmediate()
+  assert.equal(state.applied, 4)
+  assert.deepEqual(state.sources, ['restore', 'restore', 'restore'])
 })

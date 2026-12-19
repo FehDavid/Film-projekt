@@ -84,7 +84,7 @@ function availablePort() {
 
 async function request(method: string, path: string, token?: string, body?: object) {
   const headers: Record<string, string> = {}
-  const issuesToken = method === 'POST' && (path === '' || /^\/[^/]+\/join$/.test(path))
+  const issuesToken = method === 'POST' && (path === '' || path === '/join-by-code' || /^\/[^/]+\/join$/.test(path))
   if (token) {
     if (issuesToken) headers['Idempotency-Key'] = token
     else headers.Authorization = `Bearer ${issuedTokens.get(token) ?? token}`
@@ -122,6 +122,9 @@ test('creates an invite before the host names themselves and retries return the 
   const token = newToken()
   const [first, repeated] = await Promise.all([room('POST', '', token), room('POST', '', token)])
   assert.equal(first.code, repeated.code)
+  assert.match(first.joinCode!, /^[A-Z]{4}$/)
+  assert.equal(first.joinCode, repeated.joinCode)
+  assert.equal((await room('GET', `/${first.code}`)).joinCode, undefined)
   assert.equal(first.viewer?.id, repeated.viewer?.id)
   assert.equal(first.viewer?.role, 'host')
   assert.equal(first.viewer.nickname, null)
@@ -225,6 +228,36 @@ test('only the host can remove a guest in the current lobby and revoke that memb
   }
 })
 
+test('code and link guests share a lobby, retry safely and keep the same code across rounds', async () => {
+  const host = newToken(), guest = newToken()
+  const created = await room('POST', '', host)
+  const path = `/${created.code}`
+  const joinCode = created.joinCode!
+  const join = (key: string, code = joinCode) => request('POST', '/join-by-code', key, { joinCode: code, nickname: 'Anna' })
+  await expectError('INVALID_INPUT', join(guest, 'AB1D'))
+  await expectError('INVALID_INPUT', join(guest, 'ABCDE'))
+  await expectError('INVALID_INPUT', request('POST', '/join-by-code', guest, { joinCode, nickname: ' ' }))
+  await room('PATCH', `${path}/me`, host, { nickname: 'Host' })
+  const [first, retry] = await Promise.all([join(guest, joinCode.toLowerCase()), join(guest)])
+  assert.equal(first.status, 200)
+  assert.deepEqual(first.body, retry.body)
+  assert.equal(first.body.code, created.code)
+  assert.equal(first.body.joinCode, undefined)
+  assert.equal(first.body.viewer.nickname, 'Anna')
+  assert.equal(first.body.viewer.role, 'guest')
+  assert.deepEqual(await room('GET', path, guest), first.body)
+  const linked = await room('POST', `${path}/join`, newToken(), { nickname: 'Béla' })
+  assert.equal(linked.participants.length, 3)
+  const started = await room('POST', `${path}/start`, host)
+  await expectError('ROOM_STARTED', join(newToken()))
+  assert.equal((await join(guest)).body.viewer.id, first.body.viewer.id)
+  const restarted = await room('POST', `${path}/restart`, host, { roundId: started.roundId })
+  assert.equal(restarted.joinCode, joinCode)
+  assert.equal((await join(newToken())).status, 200)
+  assert.equal((await request('DELETE', path, host)).status, 204)
+  await expectError('ROOM_NOT_FOUND', join(newToken()))
+})
+
 test('limits concurrent joins to nine guests and makes joining idempotent', async () => {
   const host = newToken()
   const created = await room('POST', '', host)
@@ -241,6 +274,7 @@ test('limits concurrent joins to nine guests and makes joining idempotent', asyn
   ))
   assert.equal(attempts.filter(response => response.status < 300).length, 8)
   assert.deepEqual(attempts.filter(response => response.status >= 400).map(response => response.body.code), ['ROOM_FULL'])
+  await expectError('ROOM_FULL', request('POST', '/join-by-code', newToken(), { joinCode: created.joinCode, nickname: 'Late' }))
   const named = await room('PATCH', `${path}/me`, host, { nickname: 'Host' })
   assert.equal(named.participants.length, 10)
   assert.deepEqual((await room('GET', path)).participants, [])
@@ -556,7 +590,9 @@ test('restarts the same invite with a selected roster and rejects writes for its
   assert.equal(returned.viewer?.id, second.id)
   assert.deepEqual(returned.participants, lobby.participants)
   const publicLobby = await room('GET', path)
-  assert.deepEqual(publicLobby, { ...lobby, viewer: null, participants: [] })
+  const { joinCode, ...sharedLobby } = lobby
+  assert.equal(joinCode, started.joinCode)
+  assert.deepEqual(publicLobby, { ...sharedLobby, viewer: null, participants: [] })
   const archived = await pool!.query(`SELECT superseded_at IS NOT NULL AS archived,
       (SELECT count(*)::int FROM film_app.round_movies WHERE round_id = $1) AS movies,
       (SELECT count(*)::int FROM film_app.round_votes WHERE round_id = $1) AS votes,

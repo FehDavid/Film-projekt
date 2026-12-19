@@ -317,6 +317,22 @@ test('round mutations wake the metadata worker only when they queue work', async
   }
 })
 
+test('a short code collision retries without replacing the existing invite', async () => {
+  const first = await rooms.create(newHash())
+  const second = await rooms.create(newHash())
+  assert(first.joinCode && second.joinCode)
+  await admin.query('UPDATE film_app.rooms SET join_code = NULL WHERE code = $1', [second.code])
+  const codes = [first.joinCode, second.joinCode]
+  const service = new Rooms(pool!, 'http://127.0.0.1:5173', () => {}, {
+    enqueue: async () => false, list: async () => ({}), wake: () => {},
+  }, {}, () => codes.shift()!)
+  const created = await service.create(newHash())
+  assert.equal(created.joinCode, second.joinCode)
+  assert.equal(await rooms.resolveJoinCode(first.joinCode), first.code)
+  assert.equal(await rooms.resolveJoinCode(second.joinCode), created.code)
+  assert.equal((await rooms.get(second.code, null)).code, second.code)
+})
+
 test('room expiry blocks access before cleanup and purges room and solo snapshots', async () => {
   const { code, host, guests: [guest], roundId } = await group()
   await rooms.submitPreference(code, host, roundId, preference)
@@ -325,7 +341,8 @@ test('room expiry blocks access before cleanup and purges room and solo snapshot
   await rooms.submitVote(code, host, roundId, round.movies[0].id, 'watch')
   const { rows: [before] } = await admin.query('SELECT expires_at FROM film_app.rooms WHERE code = $1', [code])
   await rooms.touchPresence(code, host)
-  await rooms.get(code, host)
+  const { joinCode } = await rooms.get(code, host)
+  assert(joinCode)
   const { rows: [after] } = await admin.query('SELECT expires_at FROM film_app.rooms WHERE code = $1', [code])
   assert.deepEqual(after, before)
 
@@ -334,6 +351,7 @@ test('room expiry blocks access before cleanup and purges room and solo snapshot
   await admin.query(`UPDATE film_app.solo_movie_rounds SET expires_at = now() - interval '1 second' WHERE request_id = $1`, [soloId])
   await admin.query(`UPDATE film_app.rooms SET expires_at = now() - interval '1 second' WHERE code = $1`, [code])
   await assert.rejects(rooms.get(code, host), { code: 'ROOM_NOT_FOUND' })
+  await assert.rejects(rooms.resolveJoinCode(joinCode), { code: 'ROOM_NOT_FOUND' })
   await assert.rejects(rooms.touchPresence(code, host), { code: 'ROOM_NOT_FOUND' })
   await rooms.maintain()
   assert(disconnectedRooms.has(code))

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { catalog } from '../../src/catalog.js'
-import { getResults, type Ballot, type Vote } from '../../src/results.js'
+import { getResults, orderForDisplay, type Ballot, type Vote } from '../../src/results.js'
 
 const candidates = catalog.slice(0, 5)
 const movies = candidates.slice(0, 3)
@@ -42,6 +42,37 @@ test('keeps tied films in the original order with each voter’s actual choice',
     [movies[1].id, 1], [movies[2].id, 1], [movies[0].id, 3],
   ])
   assert.deepEqual(result.shortlist[1].details, [{ name: 'Anna', vote: 'maybe' }, { name: 'Béla', vote: 'watch' }])
+})
+
+test('shows the higher IMDb rating first within a tie without changing ranks, votes or the shortlist', () => {
+  const [first, second, third] = movies
+  const result = getResults(movies, [
+    ballot('Anna', 'watch', 'maybe', 'maybe'),
+    ballot('Béla', 'maybe', 'watch', 'skip'),
+  ])
+  const displayed = orderForDisplay(result.shortlist, {
+    [first.id]: { imdbRating: 7.1, posterUrl: null },
+    [second.id]: { imdbRating: 8.3, posterUrl: null },
+    [third.id]: { imdbRating: 9.5, posterUrl: null },
+  })
+  assert.equal(result.kind, 'tie')
+  assert.deepEqual(displayed.map(({ movie, rank }) => [movie.id, rank]), [
+    [second.id, 1], [first.id, 1], [third.id, 3],
+  ])
+  assert.deepEqual(displayed[0].details, [{ name: 'Anna', vote: 'maybe' }, { name: 'Béla', vote: 'watch' }])
+  assert.deepEqual(result.shortlist.map(entry => entry.movie), movies)
+})
+
+test('keeps equal ratings stable and shows unrated films last within the same rank', () => {
+  const { shortlist } = getResults(movies, [ballot('Anna', 'watch', 'watch', 'watch')])
+  const rating = { imdbRating: 8, posterUrl: null }
+  const displayed = orderForDisplay(shortlist, {
+    [movies[0].id]: { imdbRating: null, posterUrl: null },
+    [movies[1].id]: rating,
+    [movies[2].id]: rating,
+  })
+  assert.deepEqual(displayed, [shortlist[1], shortlist[2], shortlist[0]])
+  assert.deepEqual(orderForDisplay(shortlist, {}), shortlist)
 })
 
 test('includes the next two supported films even with a clear winner', () => {

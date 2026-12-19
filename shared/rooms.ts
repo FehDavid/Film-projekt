@@ -39,6 +39,7 @@ export interface RoundSnapshot {
 
 export interface RoomSnapshot {
   code: string
+  joinCode?: string
   stage: RoomStage
   revision: number
   participants: RoomParticipant[]

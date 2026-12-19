@@ -9,6 +9,7 @@ const globalIntakeLimit = 60
 const soloSourceLimit = 12
 const soloConcurrency = 4
 const joinSourceLimit = 90
+const joinByCodeSourceLimit = 20
 const joinSourceRoomLimit = 24
 const joinRoomLimit = 30
 const readSourceLimit = 600
@@ -116,6 +117,7 @@ function httpBudget(method: string | undefined, path: string): { key: string; li
   if (method === 'POST') {
     if (/^\/api\/rooms\/?$/i.test(path)) return { key: 'create', limit: createLimit }
     if (/^\/api\/movies\/solo-rounds\/?$/i.test(path)) return { key: 'solo', limit: soloSourceLimit }
+    if (/^\/api\/rooms\/join-by-code\/?$/i.test(path)) return { key: 'join-by-code', limit: joinByCodeSourceLimit }
     const join = /^\/api\/rooms\/([^/]+)\/join\/?$/i.exec(path)
     if (join) return { key: 'join', limit: joinSourceLimit, invite: roomIdentifier(join[1]) }
   }

@@ -41,6 +41,7 @@ button svg { flex: none; }
 }
 
 .brand em { color: var(--accent); font-style: normal; }
+a.brand { line-height: 44px; }
 .help-link {
   min-height: 2.75rem;
   padding: 0;
@@ -160,7 +161,7 @@ button[aria-pressed]:focus-visible, .next-action:focus-visible {
   display: inline-flex;
   justify-content: center;
   align-items: center;
-  min-height: 2.85rem;
+  min-height: 48px;
   padding: .55rem .95rem;
   border: 1px solid var(--border);
   color: var(--text);
@@ -187,10 +188,35 @@ button[aria-pressed]:focus-visible, .next-action:focus-visible {
 .home-start-slot {
   display: grid;
   place-items: center;
-  min-height: 2.85rem;
+  min-height: 48px;
   margin-top: 2rem;
 }
 .home-start { inline-size: min(100%, 13rem); }
+.group-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+  place-items: stretch;
+}
+.group-actions .button { width: 100%; gap: 0.4rem; padding-inline: 0.45rem; }
+.group-actions .secondary { background: var(--surface); }
+@media (prefers-reduced-motion: no-preference) {
+  .group-actions { animation: exposure 200ms ease-out; --exposure-start: 0; }
+}
+@media (max-width: 52rem) {
+  .group-actions { grid-template-columns: 1fr; }
+}
+@media (max-width: 45rem) and (max-height: 44rem) {
+  .mode-card { gap: 0.75rem; padding-block: 0.95rem; }
+  .home-start-slot { margin-top: 1rem; }
+}
+@media (45rem < width <= 62rem) and (max-height: 30rem) {
+  .home-copy { padding-block: 0.75rem; }
+  .home h1 { font-size: 2.65rem; }
+  .home-copy > p { margin-block: 0.55rem; }
+  .mode-card { gap: 0.25rem; padding-block: 0.5rem; }
+  .home-start-slot { margin-top: 0.65rem; }
+  .group-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .home-start.primary:disabled {
   opacity: 1;
   color: var(--muted);
@@ -238,7 +264,7 @@ dialog:not([open]), dialog:not([open])::backdrop { pointer-events: none; }
   }
 }
 .dialog-heading { display: flex; justify-content: space-between; align-items: center; gap: .65rem; }
-.dialog-heading h2 { margin: 0; font: 700 2.15rem/1 var(--display); }
+.dialog-heading h2 { margin: 0; font: 700 2.15rem/1 var(--display); overflow-wrap: anywhere; }
 dialog ol { padding-left: 1.4rem; line-height: 1.6; }
 dialog li + li { margin-top: .6rem; }
 dialog p { margin-bottom: 0; line-height: 1.5; }
@@ -257,7 +283,7 @@ dialog p { margin-bottom: 0; line-height: 1.5; }
 
   .home {
     flex: 1;
-    --home-copy-start: min(clamp(9rem, 43vw, 13rem), max(3rem, 100svh - 32.25rem));
+    --home-copy-start: min(clamp(9rem, 43vw, 13rem), max(2rem, 100svh - 33.75rem));
   }
   .home-copy { width: auto; padding: var(--home-copy-start) 0.8rem 1.1rem; }
   .home h1 { font-size: clamp(3.35rem, 13vw, 5.4rem); }

@@ -26,6 +26,11 @@ export class NicknameBody {
   nickname!: string
 }
 
+export class JoinByCodeBody extends NicknameBody {
+  @IsString()
+  joinCode!: string
+}
+
 export class StartRoomBody {
   @IsOptional()
   @IsInt()

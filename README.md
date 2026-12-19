@@ -1,8 +1,14 @@
 # Ma nálam film
 
-[UI/UX fejlesztési terv és haladás](docs/ui-ux/README.md)
+[UI/UX fejlesztési terv és haladás](docs/ui-ux/README.md) · [Optimalizálási terv és haladás](docs/optimalizalas/README.md)
 
 Az egyéni és a társas játékhoz is szükség van a NestJS szerverre. A katalógust, a poszterek hivatkozásait és az IMDb-pontszámokat a PostgreSQL-adatbázisból szolgálja ki. Társas módban minden résztvevő ugyanarról a tíz filmről szavaz a saját eszközén. Az utolsó szavazat után legfeljebb három filmet ajánlunk a szavazatok alapján.
+
+## Csatlakozás társas játékhoz
+
+A **Társasággal filmezünk** kiválasztása után a házigazda a **Szoba létrehozása** gombbal nyit várószobát. A négybetűs szobakódot bemondhatja vagy a kódra koppintva kimásolhatja. A **Link másolása** továbbra is a teljes meghívólinket másolja.
+
+Vendégként nyisd meg a meghívólinket, vagy válaszd a **Társasággal filmezünk** → **Csatlakozás kóddal** lehetőséget. Írd be vagy illeszd be a négy betűt, majd add meg a beceneved. A kis- és nagybetűk egyaránt működnek. A várószobába legfeljebb kilenc vendég léphet be a házigazda mellé. A kód az új kör indításakor megmarad, a szoba törlésekor vagy lejáratakor érvényét veszti.
 
 ## Hogyan áll össze a tízes lista?
 
@@ -75,11 +81,14 @@ A `GEMINI_API_KEY` megadása esetén a generálás érvényes Gemini-beállítá
 
 1. Futtasd az `ipconfig` parancsot, és keresd meg a fejlesztőgép aktív hálózati adapterének IPv4-címét. Írd a `server/.env` fájlban a `PUBLIC_ORIGIN` mezőbe a címet porttal együtt, például `http://192.168.1.42:5173`.
 2. Két külön terminálban, a projekt gyökeréből futtasd az `npm.cmd run dev:server` és az `npm.cmd run dev:lan` parancsot. A böngészők az `5173`-as porton érik el a Vite-ot, amely továbbítja az API- és Socket.IO-forgalmat a helyi szerverre. A fejlesztőgépnek internetkapcsolat kell a Supabase eléréséhez.
-3. Ugyanazon a Wi-Fi-hálózaton nyisd meg a `PUBLIC_ORIGIN` címét az egyik eszközön. Indíts társas játékot, add meg a házigazda becenevét, majd nyisd meg a meghívót a másik eszközön. A vendég a becenevével csatlakozik, a házigazda indítja a műfajválasztást. Az utolsó preferencia után mindkét eszközön megjelenik az első film. Öt szavazat után frissítve a hatodik kártya jelenik meg. Amikor mindenki befejezte, mindkét eszköz ugyanazt a legfeljebb három ajánlott filmet és a szavazatok részleteit mutatja.
-4. A **Másolás** gomb vágólapra teszi a meghívót. Ha a böngésző letiltja a másolást, a kijelölt linket kézzel is kimásolhatod.
+3. Ugyanazon a Wi-Fi-hálózaton nyisd meg a `PUBLIC_ORIGIN` címét mindkét eszközön. Az egyiken hozz létre szobát és mentsd a házigazda becenevét. A másikon lépj be a szobakóddal és a vendég becenevével. Ellenőrizd, hogy mindkét eszközön azonos a névsor.
+4. Indítsd el a kört. Az utolsó preferencia után mindkét eszközön megjelenik az első film. Öt szavazat után frissítve a hatodik kártya jelenik meg. Amikor mindenki befejezte, mindkét eszköz ugyanazt a legfeljebb három ajánlott filmet és a szavazatok részleteit mutatja.
+5. Ellenőrizd külön a **Kód másolása** és a **Link másolása** gombot. Ha a böngésző letiltja a másolást, a kijelölt szöveget kézzel is kimásolhatod.
 
 Az automatikus szobatesztek az `npm.cmd run test:rooms`, a biztonsági tesztek az `npm.cmd run test:security`, a rangsorolási tesztek az `npm.cmd run test:results`, a katalógusimport és a filmadatok tesztjei az `npm.cmd run test:catalog`, illetve `npm.cmd run test:metadata` paranccsal futnak.
 
 ## Éles kiszolgálás
+
+A szobakódhoz a szerver frissítése előtt szükséges a `016_room_join_code.sql` migráció. A korábban létrehozott szobák a meglévő linkkel érhetők el. A frissítés után létrehozott szobák automatikusan kódot is kapnak.
 
 A frissített backend indítása előtt futtasd a Supabase-migrációkat. A Render Free és a saját szerveren használható Caddy beállításait, a munkamenetkulcsot és a hibariasztást az [élesítési útmutató](deploy/README.md) tartalmazza.

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { RoomSnapshot } from '../../shared/rooms.js'
 import { requestSoloRound } from '../../src/movie-api.js'
 import type { Movie, Preference } from '../../src/movie-types.js'
-import { closeRoom, createRoom, deleteRoom, getRoom, joinRoom, leaveRoom, pingRoomPresence, readRoomToken, RoomError } from '../../src/room-api.js'
+import { closeRoom, createRoom, deleteRoom, getRoom, joinRoom, joinRoomByCode, leaveRoom, pingRoomPresence, readRoomToken, RoomError } from '../../src/room-api.js'
 
 const host = { id: 'a4a7c3d5-5690-4d46-bc81-43545201c316', nickname: 'Host', role: 'host' } as const
 const lobby: RoomSnapshot = {
@@ -122,7 +122,7 @@ test('retries room creation with the same idempotency key and stores the issued 
   await assert.rejects(createRoom(), serviceUnavailable)
   assert.deepEqual(await createRoom(), lobby)
 
-  const [first, second] = fetch.mock.calls.map(call => new Headers(call.arguments[1].headers))
+  const [first, second] = fetch.mock.calls.map(call => new Headers(call.arguments[1]?.headers))
   const key = second.get('Idempotency-Key')
   assert.match(key ?? '', /^[a-f0-9]{64}$/)
   assert.equal(first.get('Idempotency-Key'), key)
@@ -141,11 +141,33 @@ test('stores a separate server-issued guest token and rejects a wrong-room respo
   await assert.rejects(joinRoom(code, 'Vendég'), serviceUnavailable)
   assert.equal(readRoomToken(code), null)
   assert.deepEqual(await joinRoom(code, 'Vendég'), room)
-  const [first, second] = fetch.mock.calls.map(call => new Headers(call.arguments[1].headers))
+  const [first, second] = fetch.mock.calls.map(call => new Headers(call.arguments[1]?.headers))
   assert.match(second.get('Idempotency-Key') ?? '', /^[a-f0-9]{64}$/)
   assert.equal(first.get('Idempotency-Key'), second.get('Idempotency-Key'))
   assert.equal(second.get('Authorization'), null)
   assert.equal(readRoomToken(code), token)
+})
+
+test('code joins retry with the same key and resume using the canonical room and token', async context => {
+  const code = 'long-invitation', token = 'c'.repeat(64)
+  const room = { ...lobby, code, inviteUrl: `http://127.0.0.1:5173/?room=${code}` }
+  const calls: { path: string; headers: Headers; body?: string }[] = []
+  context.mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
+    calls.push({ path, headers: new Headers(options.headers), body: options.body as string })
+    if (calls.length === 1) throw new Error('interrupted')
+    return Response.json(options.method === 'GET' ? room : { room, token })
+  })
+  await assert.rejects(joinRoomByCode('a1cd', 'Anna'), { code: 'INVALID_INPUT' })
+  await assert.rejects(joinRoomByCode('abcd', 'Anna'), serviceUnavailable)
+  assert.deepEqual(await joinRoomByCode('ABCD', 'Anna'), room)
+  assert.equal(calls[0].path, '/api/rooms/join-by-code')
+  assert.deepEqual(JSON.parse(calls[0].body!), { joinCode: 'ABCD', nickname: 'Anna' })
+  assert.match(calls[0].headers.get('Idempotency-Key')!, /^[a-f0-9]{64}$/)
+  assert.equal(calls[0].headers.get('Idempotency-Key'), calls[1].headers.get('Idempotency-Key'))
+  assert.equal(readRoomToken(code), token)
+  assert.deepEqual(await joinRoomByCode('ABCD', 'Anna'), room)
+  assert.equal(calls[2].path, `/api/rooms/${code}`)
+  assert.equal(calls[2].headers.get('Authorization'), `Bearer ${token}`)
 })
 
 test('uses a fresh join key when a previous attempt already lost room membership', async (context) => {
@@ -157,7 +179,7 @@ test('uses a fresh join key when a previous attempt already lost room membership
 
   await assert.rejects(joinRoom(code, 'Vendég'), error => error instanceof RoomError && error.code === 'AUTH_REQUIRED')
   await joinRoom(code, 'Vendég')
-  const [first, second] = fetch.mock.calls.map(call => new Headers(call.arguments[1].headers))
+  const [first, second] = fetch.mock.calls.map(call => new Headers(call.arguments[1]?.headers))
   assert.notEqual(first.get('Idempotency-Key'), second.get('Idempotency-Key'))
 })
 
@@ -170,6 +192,7 @@ test('sends the current round ID with authenticated closure and decodes the clos
 
   assert.deepEqual(await closeRoom(room.code, token, roundId), room)
   const [[path, options]] = fetch.mock.calls.map(call => call.arguments)
+  assert(options)
   assert.equal(path, '/api/rooms/test-room/close')
   assert.equal(options.method, 'POST')
   assert.equal(new Headers(options.headers).get('Authorization'), `Bearer ${token}`)
@@ -185,6 +208,7 @@ test('accepts empty responses from presence, leave and delete and retains rate l
   await deleteRoom(lobby.code, token)
   assert.deepEqual(fetch.mock.calls.map(call => {
     const [path, options] = call.arguments
+    assert(options)
     return [path, options.method, new Headers(options.headers).get('Authorization')]
   }), [
     ['/api/rooms/test-room/presence', 'POST', `Bearer ${token}`],

@@ -13,7 +13,8 @@ import { RoomError } from './room-input.js'
 type Queryable = Pick<Pool, 'query'>
 type CatalogCandidate = Movie & { imdbId: string }
 type Viewer = NonNullable<RoomSnapshot['viewer']>
-type SnapshotRow = Omit<RoomSnapshot, 'inviteUrl' | 'round'> & {
+type SnapshotRow = Omit<RoomSnapshot, 'inviteUrl' | 'round' | 'joinCode'> & {
+  joinCode: string | null
   round: Omit<RoundSnapshot, 'result'> | null
   ballots: Ballot[] | null
 }
@@ -46,6 +47,10 @@ const RETENTION_BUDGET_MS = 5_000
 
 const classicIds = [...letterboxdYears].filter(([, year]) => year < firstCatalogYear).map(([id]) => id)
 
+function randomJoinCode() {
+  return Array.from({ length: 4 }, () => String.fromCharCode(65 + randomInt(26))).join('')
+}
+
 export class Rooms {
   constructor(
     private readonly pool: Pool,
@@ -56,6 +61,7 @@ export class Rooms {
       disconnectRoom?: (code: string) => void
       disconnectMember?: (code: string, hash: string) => void
     } = {},
+    private readonly generateJoinCode = randomJoinCode,
   ) {}
 
   async startSoloRound(requestId: string, preference: Preference, excludeMovieIds: readonly string[] = []): Promise<MovieSelection> {
@@ -90,12 +96,12 @@ export class Rooms {
         return this.snapshot(client, existing.code, hash)
       }
 
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 10; attempt++) {
         const code = randomBytes(16).toString('base64url')
         const { rows: [room] } = await client.query<{ id: string }>(
-          `INSERT INTO film_app.rooms (code, stage) VALUES ($1, 'lobby')
-           ON CONFLICT (code) DO NOTHING RETURNING id`,
-          [code],
+          `INSERT INTO film_app.rooms (code, join_code, stage) VALUES ($1, $2, 'lobby')
+           ON CONFLICT DO NOTHING RETURNING id`,
+          [code, this.generateJoinCode()],
         )
         if (!room) continue
 
@@ -294,6 +300,16 @@ export class Rooms {
       this.publishChange(code, revision)
     }
     if (updated.some(room => room.metadataQueued)) this.metadata.wake()
+  }
+
+  async resolveJoinCode(joinCode: string): Promise<string> {
+    if (!/^[A-Za-z]{4}$/.test(joinCode)) throw new RoomError('INVALID_INPUT')
+    const { rows: [room] } = await this.pool.query<{ code: string }>(
+      'SELECT code FROM film_app.rooms WHERE join_code = $1 AND expires_at > statement_timestamp()',
+      [joinCode.toUpperCase()],
+    )
+    if (!room) throw new RoomError('ROOM_NOT_FOUND')
+    return room.code
   }
 
   join(code: string, hash: string, nickname: string, admit?: () => void): Promise<RoomSnapshot> {
@@ -659,7 +675,7 @@ export class Rooms {
 
   private async snapshot(db: Queryable, code: string, hash: string | null): Promise<RoomSnapshot> {
     const { rows: [row] } = await db.query<SnapshotRow>(
-      `SELECT room.code, room.stage, room.revision,
+      `SELECT room.code, room.join_code AS "joinCode", room.stage, room.revision,
          COALESCE(roster.participants, '[]'::json) AS participants,
          CASE WHEN viewer.id IS NOT NULL THEN json_build_object(
            'id', viewer.id, 'nickname', viewer.nickname, 'role', viewer.role
@@ -744,7 +760,7 @@ export class Rooms {
       [code, hash],
     )
     if (!row) throw new RoomError('ROOM_NOT_FOUND')
-    const { round, ballots, ...room } = row
+    const { round, ballots, joinCode, ...room } = row
     if (hash !== null && !room.viewer) throw new RoomError('AUTH_REQUIRED')
 
     const invite = new URL('/', this.publicOrigin)
@@ -752,6 +768,7 @@ export class Rooms {
     const metadata = round?.movies.length ? await this.metadata.list(round.movies.map(movie => movie.id), db) : undefined
     return {
       ...room,
+      ...(room.viewer?.role === 'host' && joinCode ? { joinCode } : {}),
       round: round && { ...round, ...(metadata && Object.keys(metadata).length ? { metadata } : {}),
         result: ballots === null ? null : getResults(round.movies, ballots) },
       inviteUrl: invite.toString(),

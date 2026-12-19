@@ -56,6 +56,18 @@ test('rejects surplus room creation before reaching the handler and resets the w
   assert.equal((await fetch(`${base}/api/rooms`, { method: 'POST' })).status, 204)
 })
 
+test('short code attempts share a separate 20 per minute budget per source', () => {
+  let now = 0
+  const limits = createRoomRateLimits({ proxy: 'loopback', now: () => now })
+  const path = '/api/rooms/join-by-code'
+  for (let i = 0; i < 20; i++) assert.equal(httpStatus(limits, 'POST', path), 204)
+  assert.equal(httpStatus(limits, 'POST', path.toUpperCase() + '/?retry=1'), 429)
+  assert.equal(httpStatus(limits, 'POST', path, '192.0.2.2'), 204)
+  assert.equal(httpStatus(limits, 'POST', '/api/rooms/room-a/join'), 204)
+  now += 60_000
+  assert.equal(httpStatus(limits, 'POST', path), 204)
+})
+
 test('joins from a shared network have a separate early allowance for each invite', () => {
   const limits = createRoomRateLimits({ proxy: 'loopback' })
   for (let index = 0; index < 24; index++) {

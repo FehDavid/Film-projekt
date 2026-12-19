@@ -239,9 +239,49 @@ async function benchmark(edition: 'before' | 'after') {
   }
 }
 
+// Compare the same selection and voting endpoints at each supported test size.
+async function benchmarkUi() {
+  const { pool, close } = await createCatalogFixture('after')
+  try {
+    const { rowCount } = await pool.query('SELECT id FROM film_app.movie_catalog WHERE catalog_active')
+    assert.equal(rowCount, 4991)
+    const rounds = []
+    for (const players of [1, 2, 5, 10]) {
+      // Keep batches below the normal per-source limits, including 100 votes in a ten-player round.
+      const batch = players === 10 ? 2 : 5
+      const run = async (count: number) => {
+        const rows: Results = {}
+        for (let start = 0; start < count; start += batch) {
+          await withApp(pool, rows, async request => {
+            for (let i = start; i < Math.min(count, start + batch); i++) {
+              if (players === 1) await solo(request, i, 'solo', false)
+              else await group(request, i, players)
+            }
+          })
+        }
+        return rows
+      }
+      await run(warmups)
+      const rows = await run(samples)
+      assert.equal((players === 1 ? rows.solo : rows.lastPreference).length, samples)
+      if (players > 1) assert.equal(rows.lastVote.length, samples)
+      rounds.push({ players, measured: report(rows) })
+      console.log(`${players} player(s): ${samples} rounds measured`)
+    }
+    return { node: process.version, active: rowCount, warmups, samples, rounds }
+  } finally {
+    await close()
+  }
+}
+
 Logger.overrideLogger(['error'])
-const before = await benchmark('before')
-const after = await benchmark('after')
-const output = { node: process.version, warmups, samples, before, after }
-await writeFile('outputs/catalog-5000/benchmark-filtered.json', JSON.stringify(output, null, 2) + '\n', 'utf8')
-console.log({ before: before.soloRoundMean, after: after.soloRoundMean })
+if (process.argv.includes('--ui-ux')) {
+  const output = await benchmarkUi()
+  await writeFile('outputs/catalog-5000/benchmark-ui-ux.json', JSON.stringify(output, null, 2) + '\n', 'utf8')
+} else {
+  const before = await benchmark('before')
+  const after = await benchmark('after')
+  const output = { node: process.version, warmups, samples, before, after }
+  await writeFile('outputs/catalog-5000/benchmark-filtered.json', JSON.stringify(output, null, 2) + '\n', 'utf8')
+  console.log({ before: before.soloRoundMean, after: after.soloRoundMean })
+}

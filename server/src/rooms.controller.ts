@@ -1,5 +1,5 @@
 import { Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put } from '@nestjs/common'
-import { EmptyRoomBody, LobbyRemovalBody, NicknameBody, RoomBody, RoundActionBody, RoundPreferenceBody, StartRoomBody, VoteBody } from './room-dto.js'
+import { EmptyRoomBody, JoinByCodeBody, LobbyRemovalBody, NicknameBody, RoomBody, RoundActionBody, RoundPreferenceBody, StartRoomBody, VoteBody } from './room-dto.js'
 import { bearerHash, readMovieId, readNickname, readParticipantId, readPreference, readRoundId, readStartRoom,
   readVote, roomCode, tokenHash } from './room-input.js'
 import { ROOM_RATE_LIMITS, type RoomRateLimits } from './room-rate-limits.js'
@@ -28,13 +28,24 @@ export class RoomsController {
     return this.rooms.get(roomCode(code), authorization === undefined ? null : bearerHash(authorization))
   }
 
+  @Post('join-by-code')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async joinByCode(@Headers('idempotency-key') idempotencyKey: string | undefined, @RoomBody(JoinByCodeBody) body: JoinByCodeBody) {
+    const nickname = readNickname(body)
+    return this.admitGuest(await this.rooms.resolveJoinCode(body.joinCode), idempotencyKey, nickname)
+  }
+
   @Post(':code/join')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
   async join(@Param('code') code: string, @Headers('idempotency-key') idempotencyKey: string | undefined, @RoomBody(NicknameBody) body: NicknameBody) {
-    const roomId = roomCode(code)
+    return this.admitGuest(roomCode(code), idempotencyKey, readNickname(body))
+  }
+
+  private async admitGuest(roomId: string, idempotencyKey: string | undefined, nickname: string) {
     const token = this.sessions.issue(`join:${roomId}`, idempotencyKey)
-    return { room: await this.rooms.join(roomId, tokenHash(token), readNickname(body), () => this.limits.admitRoomJoin(roomId)), token }
+    return { room: await this.rooms.join(roomId, tokenHash(token), nickname, () => this.limits.admitRoomJoin(roomId)), token }
   }
 
   @Patch(':code/me')

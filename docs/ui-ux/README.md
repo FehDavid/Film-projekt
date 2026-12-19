@@ -13,9 +13,10 @@ A cél a jelenlegi arculat megtartása mellett gyorsabbnak érződő, könnyebbe
 | 3. | Crossfade icons with blur | Kész |
 | 4. | Reveal with masks | Kész |
 | 5. | Stage the focus | Kész |
-| 6. | Fitts's Law | Várakozik |
-| 7. | A nyertes film mozis bemutatása | Várakozik |
-| 8. | Doherty Threshold és teljes ellenőrzés | Várakozik |
+| 6. | Fitts's Law | Kész |
+| 7. | A nyertes film mozis bemutatása | Kész |
+| 8. | Doherty Threshold és teljes ellenőrzés | Folyamatban |
+| 9. | Csatlakozás négybetűs szobakóddal | Kész |
 
 ### Mikor léphetünk tovább?
 
@@ -55,7 +56,8 @@ A játékmód, a műfaj, az ismertség és a szavazat új kijelölésekor a gomb
 - Chrome 159.0.8154.59 és Edge 159.0.4402.55 böngészőben egyaránt három egyéni és három kétfős, tízfilmes kör futott. Asztali nézetben (1366 × 768) egeret és billentyűzetet, emulált mobilon (360 × 800) érintést használtunk. Mindkét böngészőben volt csökkentett mozgású próba is.
 - Ellenőriztük a gyors váltást, a műfaj visszavonását, a három műfajos korlátot, a visszalépést, mind a négy szavazatot és a szomszédos gombok helyét. Dupla érintés és dupla kattintás mellett is tíz különböző filmre jutott tíz mentés játékosonként. A két résztvevő azonos sorrendet látott.
 - Két hibát javítottunk a próbák során. A gomb széle lenyomás közben is kattintható marad, mindkét böngészőben kilencből kilenc szélső kattintás sikerült. Érintéskor a visszajelzés már az ujj lehelyezésekor elindul. Megszakításkor a gomb visszaáll és a képernyő helyben marad.
-- A vágólap API válaszait szimuláltuk. Függőben lévő másoláskor nincs ismételt írás és eltűnik a korábbi sikerjelzés. Csak sikeres írást követően jelent meg a „Link másolva.” szöveg és a pulzus. Elutasítás, írási hiba és hiányzó API esetén a teljes link kijelölve maradt, kézi másolási útmutatóval. A korábbi `execCommand` próbálkozás megszűnt.
+- A vágólap API válaszait szimuláltuk. Függőben lévő másoláskor nincs ismételt írás és eltűnik a korábbi sikerjelzés. Csak sikeres írást követően jelent meg a „Link másolva.” szöveg és a pulzus.
+- **Kiegészítés, 2026. december 18.** A Másolás gomb a `writeText` hiányakor vagy hibájakor a kijelölt link másolását is megpróbálja a böngésző `copy` parancsával. Chrome-ban és Edge-ben mindhárom esetben visszaolvastuk a teljes meghívót a vágólapról. Csak mindkét írási lehetőség sikertelenségekor marad kijelölve a link kézi másoláshoz.
 
 A helyi böngészős próbát a projekt gyökeréből a `node_modules\.bin\tsx.cmd --tsconfig server/tsconfig.json outputs/catalog-5000/browser/pulse-lab.mjs checks` parancs indítja. A méréshez a `checks` helyén új mérésnevet kell megadni. Az `outputs/catalog-5000` könyvtár gitből kizárt helyi fájlokat tartalmaz, köztük a katalógus másolatát, a Playwrightot és a `pulse-checks.mjs` próbáit.
 
@@ -249,15 +251,43 @@ A helyi mérőprogramok és eredmények a gitből kizárt `outputs/catalog-5000/
 
 ### Megvalósítás
 
-- [ ] Mérd fel az érintési területeket. A cél legalább 44 × 44 px, a gyakori mobilos műveleteknél legalább 48 px gombmagasság.
-- [ ] Igazítsd a szavazógombok térközeit és a Tovább gomb helyét a képernyőmérethez. A teljes filmleírás-nyitósor legyen érinthető.
-- [ ] Legyen könnyen elérhető a meghívó másolása. Az Eltávolítás és a Szoba törlése különüljön el a gyakori műveletektől.
+- [x] Mérd fel az érintési területeket. A cél legalább 44 × 44 px, a gyakori mobilos műveleteknél legalább 48 px gombmagasság.
+- [x] Igazítsd a szavazógombok térközeit és a Tovább gomb helyét a képernyőmérethez. A teljes filmleírás-nyitósor legyen érinthető.
+- [x] Legyen könnyen elérhető a meghívó másolása. Az Eltávolítás és a Szoba törlése különüljön el a gyakori műveletektől.
 
 ### Elfogadási feltételek
 
-- [ ] Ellenőrizd a 320 × 568, 360 × 800, 390 × 844, 430 × 932, 844 × 390, 768 × 1024, 1366 × 768 és 1920 × 1080 px-es nézetet. Rögzítsd az érintési területek mért méretét.
-- [ ] Nincs vízszintes túlcsordulás, takarás vagy átfedés hosszú filmcímekkel és becenevekkel sem.
-- [ ] Elforgatás után is látszik az aktuális film, elérhetők a műveletek és megmarad a választás.
+- [x] Ellenőrizd a 320 × 568, 360 × 800, 390 × 844, 430 × 932, 844 × 390, 768 × 1024, 1366 × 768 és 1920 × 1080 px-es nézetet. Rögzítsd az érintési területek mért méretét.
+- [x] Nincs vízszintes túlcsordulás, takarás vagy átfedés hosszú filmcímekkel és becenevekkel sem.
+- [x] Elforgatás után is látszik az aktuális film, elérhetők a műveletek és megmarad a választás.
+
+### Ellenőrzés – 2026. december 18.
+
+A szavazógombok álló telefonon két sorban, fekvő telefonon egy sorban jelennek meg. A Tovább és a Szavazás befejezése a gombok alatt, telefonon teljes szélességben marad. Kis magasságnál a poszter kevesebb helyet foglal. Hosszú cím vagy nyitott leírás esetén a telefonon az oldal együtt görgethető a vezérlőkkel. Keskeny nézetben a Másolás a link alá került. A résztvevők mellett nagyobb térköz, a Szoba törlése előtt külön elválasztó vonal van.
+
+#### A 6. feladat visszamérése
+
+Helyi production build, Chrome 159.0.8154.59 és Edge 159.0.4402.55, elkülönített 4991 filmes tesztkatalógus, helyi tesztképek. A mobilos és táblagépes nézeteket, az érintést és a forgatást emuláltuk. A két böngészőben azonos méreteket kaptunk. A táblázat a nyugalmi állapotú célterületek szélességét és magasságát mutatja CSS-pixelben.
+
+| Nézet | Szavazógomb előtte | Szavazógomb utána | Térköz utána | Tovább utána | Miről szól? utána | Másolás utána |
+|---|---|---|---|---|---|---|
+| 320 × 568 | 142,5 × 48 | 140 × 48 | 8 | 288 × 48 | 264 × 48 | 288 × 48 |
+| 360 × 800 | 162,5 × 48 | 159,5 × 48 | 9 | 328 × 48 | 304 × 48 | 328 × 48 |
+| 390 × 844 | 177,5 × 48 | 174,1 × 48 | 9,75 | 358 × 48 | 334 × 48 | 358 × 48 |
+| 430 × 932 | 197,5 × 48 | 193,6 × 48 | 10,75 | 398 × 48 | 374 × 48 | 398 × 48 |
+| 844 × 390 | 199,8 × 52 | 192 × 52 | 12 | 804 × 48 | 639,6 × 48 | 118,5 × 48 |
+| 768 × 1024 | 180,8 × 52 | 173 × 52 | 12 | 272 × 48 | 490,6 × 48 | 118,5 × 48 |
+| 1366 × 768 | 218,8 × 52 | 211 × 52 | 12 | 272 × 48 | 577 × 48 | 118,5 × 48 |
+| 1920 × 1080 | 218,8 × 52 | 211 × 52 | 12 | 272 × 48 | 577 × 48 | 118,5 × 48 |
+
+Korábban a szavazatok között 1 px volt a térköz, a szavazás Tovább gombja 272 × 45,6 px, a Másolás 118,5 × 46 px, a leírás nyitósora 44 px magas volt. A fejléc kezdőlaplinkje 25,6–28,8 px-ről 44 px-re nőtt. A Kezdés 208 × 45,6 px-ről 208 × 48 px-re, az Eltávolítás 83,6 × 44 px-ről 91,6 × 48 px-re változott.
+
+- Mindkét böngészőben nyolc nézet és nézetenként 12 állapot vizsgálata sikerült (192/192). A mért vezérlők legalább 44 × 44 px-esek, a gyakori műveletek legalább 48 px magasak. A 24 karakteres becenév korábban kilógott a megerősítés fejlécéből, a szóköz nélküli leírás vízszintes túlcsordulást okozott. A javítás után a 96 karakteres, szóköz nélküli filmcímmel is elérhető maradt a teljes nyitósor. A két szélétől 2 px-re koppintva is működött.
+- Az érintőképernyőt emuláló böngésző a gombok közé eső érintést a szomszédos gombra irányította. Az eredeti érintési hely ellenőrzése után a köztes sávban megmaradt az előző választás, a gombszélek közelében mind a négy szavazat kiválasztható volt.
+- Öt emulált eszközméreten, nyitott és csukott leírással, mindkét irányban összesen 40 egyéni forgatási próba sikerült. A táblagépen a belső görgetés miatt eltűnő filmcím is újra látható. A választás és a leírás állapota megmaradt, a kártya nem indult újra, új kérés nem érkezett. A háromfős szobában mindkét böngészőben sikerült a forgatás utáni szavazatmentés és továbblépés.
+- A TypeScript-ellenőrzés, a production build, mind a 77 kapcsolódó teszt és az 1–5. feladat böngészős próbái sikerültek. Az egyéni, két- és tízfős körök, a dupla érintés, az egér, a billentyűzet, a csökkentett mozgás és a visszacsatlakozás ellenőrzése is megtörtént.
+
+A helyi mérőprogramok a gitből kizárt `outputs/catalog-5000/browser` mappában találhatók. A `touch-lab.mjs checks` az elrendezéseket és a háromfős szobát, a `rotate-lab.mjs checks` az érintési pontokat és a forgatást ellenőrzi. A nyers méréseket a `touch-before-*.json` és a `touch-after-*.json` fájlok tartalmazzák.
 
 ## 7. A nyertes film mozis bemutatása
 
@@ -265,9 +295,9 @@ A helyi mérőprogramok és eredmények a gitből kizárt `outputs/catalog-5000/
 
 ### Megvalósítás
 
-- [ ] Használd a 4. pont felfedését és a már betöltött posztereket. A rangsor a meglévő eredményszámításból származzon.
-- [ ] Az animáció csak az adott kör eredményének első megjelenésekor induljon. Frissítés és újracsatlakozás után a kész eredmény jelenjen meg.
-- [ ] Az alábbi időzítéssel, egymást részben átfedve jelenítsd meg a rendelkezésre álló elemeket.
+- [x] Használd a 4. pont felfedését és a már betöltött posztereket. A rangsor a meglévő eredményszámításból származzon.
+- [x] Az animáció csak az adott kör eredményének első megjelenésekor induljon. Frissítés és újracsatlakozás után a kész eredmény jelenjen meg.
+- [x] Az alábbi időzítéssel, egymást részben átfedve jelenítsd meg a rendelkezésre álló elemeket.
 
 | Idő a megjelenés kezdetétől | Esemény |
 |---|---|
@@ -287,9 +317,36 @@ A helyi mérőprogramok és eredmények a gitből kizárt `outputs/catalog-5000/
 
 ### Elfogadási feltételek
 
-- [ ] Mind az öt állapotot ellenőrizd, köztük az egy-, két- és háromfilmes listákat. Minden résztvevő azonos sorrendet lát, a holtverseny és a listára kerülés magyarázata megmarad.
-- [ ] A bemutató legfeljebb 800 ms. A hiányzó vagy lassú poszter nem késlelteti az eredmény elolvasását és a gombok használatát.
-- [ ] Frissítéskor és visszacsatlakozáskor nincs ismételt bemutató. Új körben ismét működik.
+- [x] Mind az öt állapotot ellenőrizd, köztük az egy-, két- és háromfilmes listákat. Minden résztvevő azonos sorrendet lát, a holtverseny és a listára kerülés magyarázata megmarad.
+- [x] A bemutató legfeljebb 800 ms. A hiányzó vagy lassú poszter nem késlelteti az eredmény elolvasását és a gombok használatát.
+- [x] Frissítéskor és visszacsatlakozáskor nincs ismételt bemutató. Új körben ismét működik.
+
+### Ellenőrzés – 2026. december 18.
+
+A főcím a szavazás eredményét jelzi három találat esetén is. Az egyéni lista a meglévő eredményszámítást, a társas lista a szobától kapott sorrendet és helyezéseket használja. Minden első helyezett egyszerre és azonos méretű poszterrel jelenik meg. A cím, a filmadatok, az IMDb-értékelés és a szavazatok mellett megmaradt a lenyitható leírás vagy szavazatlista. Üres eredménynél rögtön elérhető az Új válogatás, illetve a házigazdának az Új kör.
+
+A háttér 0–150 ms, a felirat 100–300 ms, az első helyezettek posztere 200–500 ms, az adatok 350–600 ms között jelennek meg. A további helyezettek 500–760 ms között érkeznek, így 40 ms marad a 800 ms-os határig. Ha minden megjelenített film első, a bemutató 600 ms-nál véget ér. A részletek megnyitása azonnal befejezi a bemutatót. Üres listánál és csökkentett mozgásnál a kész állapot látszik.
+
+- Helyi Chrome 159.0.8154.59 és Edge 159.0.4402.55 böngészőben mind az öt állapotot, az egy-, két- és háromfilmes listákat, valamint a két és három első helyezettes holtversenyt is ellenőriztük. Négy azonos pontszámú filmnél az eredeti sorrend döntött a listára kerülésről. A két-, öt- és tízfős körökben minden játékos ugyanazt a sorrendet látta.
+- **Kiegészítés, 2026. december 18.** Egyéni és társas módban az azonos helyezésű filmek közül a magasabb IMDb-értékelésű jelenik meg feljebb. Azonos értékelésnél megmarad az eredeti sorrend. A pontszám nélküli filmek a saját helyezésükön belül a többiek után következnek. A szavazatok, a közös helyezés és a három film kiválasztása változatlan. A kétfős próbában mindkét böngészőben egyezett a házigazda és a vendég sorrendje két és három holtversenyes első helyezettnél is.
+- Új körben újra lefutott a bemutató. Újratöltéskor, már megjelent eredményhez visszacsatlakozva és a kapcsolat megszakadása alatt lezárult körbe visszatérve a kész lista jelent meg. Az automatizált teszt az újracsatlakozással egy időben zajló szobafrissítést is lefedi.
+- A 6. pont nyolc nézetében egérrel, billentyűzettel és emulált érintéssel vizsgáltuk az elrendezést. A 390 × 844 és 1366 × 768 px-es felvételeken hat időpontban ellenőriztük az áttűnéseket. A kártyák és a poszterek számára fenntartott hely mérete végig állandó maradt.
+- A 2,2 másodperccel késleltetett, hibás vagy hiányzó képnél megjelent a műfaj szerinti helyettesítő grafika. A későn érkező kép és IMDb-adat sem indította újra a bemutatót. Elforgatáskor a felület kezdetben három nagyobb képet kért, két hibás képméretnél újra próbálkozott az eredeti címmel. A körben használt képcímek és a sikertelen betöltések megőrzése után mindkét böngészőben **0 új poszterkérés** indult az eredménynél, normál használat, elforgatás és a képhibák esetén is.
+- A gyorsított öt- és tízfős próbák egymás után elérték a helyi szerver kéréskorlátját (HTTP 429). Külön tesztfutásokban, tíz résztvevőnél filmenként tíz másodperces szavazási idővel mindkét böngészőben sikerültek. A szerver korlátai változatlanok.
+- A TypeScript-ellenőrzés, a production build, mind a 78 kapcsolódó automatizált teszt és az 1–6. feladat böngészős próbái sikerültek.
+
+#### A 7. feladat visszamérése
+
+Chrome-ban, 1366 × 768 px-en, normál mozgással, az 4991 filmes helyi tesztkatalógusból rögzített tíz filmmel és külső képek helyett helyi tesztképpel mértünk. Egy hideg kör és öt bemelegítés után 50 egyéni kört vizsgáltunk. Minden körben egy első és két további helyezett volt. Az utolsó kattintástól két képkockával becsültük az első kirajzolást, a bemutató végéhez megvártuk az összes animáció befejezését.
+
+| Mért idő | Eredmény |
+|---|---:|
+| Első kirajzolás becsült p95 értéke | 14,2 ms |
+| Teljes eredményhirdetés p95 értéke | 771,7 ms |
+| Leglassabb mért bemutató az 50 körben | 776,7 ms |
+| Hideg első kör teljes bemutatója | 778 ms |
+
+A helyi programok és a nyers mérések a gitből kizárt `outputs/catalog-5000/browser` mappában vannak. A `winner-solo-lab.mjs`, `winner-group-lab.mjs`, `winner-sizes-lab.mjs`, `winner-five-lab.mjs`, `winner-large-lab.mjs` és `winner-network-lab.mjs` futtatta a böngészős próbákat. Az öt- és tízfős próbákhoz `GROUP=1`, az ötfős futáshoz ezen felül `FIVE=1` volt beállítva. A `winner-perf-lab.mjs chrome` eredményeit a `winner-perf.json` tartalmazza.
 
 ## 8. Doherty Threshold – Teljesítmény és végső ellenőrzés
 
@@ -301,54 +358,128 @@ Az első módosítás előtt, majd a 7. feladat lezárása után azonos gépen, 
 
 A gyakori műveleteknél öt bemelegítés után legalább 50 mintából számolj p95-öt. Ez az az idő, amelyen belül a mérések legalább 95%-a befejeződött. Külön mérd a kattintástól az első látható visszajelzésig, a szerver válaszáig és a kész felületig eltelt időt. Az animációk időtartamánál a teljes lefutást ellenőrizd.
 
-| Művelet | Cél | Kiinduló érték | Záró érték |
-|---|---:|---:|---:|
-| Kattintás első vizuális visszajelzése | < 100 ms | 15,4 ms | — |
-| Műfaj kijelölése láthatóvá válik | < 100 ms | 15,4 ms | — |
-| Gombanimáció | ≤ 200 ms | nincs pulzus | — |
-| Részletek kibontása | < 300 ms | 7,1 ms | — |
-| Következő film megjelenése | < 300 ms | 146,2 ms | — |
-| Általános művelet érzékelhető reakciója | < 400 ms | 15,6 ms | — |
-| Helyi filmválogatás API-válaszideje | < 500 ms | 31,7 ms | — |
-| Teljes eredményhirdetés | ≤ 800 ms | 229,1 ms | — |
-| Első film megjelenése | < 2 s | 187,5 ms | — |
-| Főoldal fő tartalmának betöltése | < 2,5 s | 52 ms | — |
+| Művelet | Cél | Kiinduló p95 | Záró p95 | Eltérés | Változás |
+|---|---:|---:|---:|---:|---:|
+| Kattintás első vizuális visszajelzése | < 100 ms | 15,4 ms | 14,3 ms | −1,1 ms | −7,1% |
+| Műfaj kijelölése láthatóvá válik | < 100 ms | 15,4 ms | 14,1 ms | −1,3 ms | −8,4% |
+| Gombanimáció a kattintástól a végéig | ≤ 200 ms | nincs pulzus | 197,2 ms | — | — |
+| Részletek kibontása | < 300 ms | 7,1 ms | 250,4 ms | +243,3 ms | +3426,8% |
+| Következő film megjelenése | < 300 ms | 146,2 ms | 187,6 ms | +41,4 ms | +28,3% |
+| Általános művelet érzékelhető reakciója | < 400 ms | 15,6 ms | 14,5 ms | −1,1 ms | −7,1% |
+| Helyi filmválogatás API-válaszideje | < 500 ms | 31,7 ms | 36,5 ms | +4,8 ms | +15,1% |
+| Teljes eredményhirdetés, három holtversenyes első | ≤ 800 ms | 229,1 ms | 611,5 ms | +382,4 ms | +166,9% |
+| Első film megjelenése | < 2 s | 187,5 ms | 333,2 ms | +145,7 ms | +77,7% |
+| Főoldal fő tartalmának betöltése | < 2,5 s | 52 ms | 80 ms | +28 ms | +53,8% |
 
 **Kiinduló mérés · 2026. december 17.** A `d27fe6a` alkalmazáskódot Windows 10.0.26300 rendszeren, i5-11400H processzorral, Node 24.21.0 és Chrome 159.0.8154.59 (headless, 1366 × 768, normál mozgás) használatával mértük. Vite production build és preview, helyi API, elkülönített PostgreSQL 4991 filmmel, hálózati lassítás nélkül, a külső képek helyén helyi `cinema.jpg`. Egy hideg, öt bemelegítő és 50 mért tízfilmes egyéni kör, körönként üres sessionStorage, közös böngészőgyorsítótár. A helyi tesztszerver 11 körönként újraindult. A p95 a 48. rendezett érték.
 
 A kattintást a böngészőben `click()` indította. Két egymást követő requestAnimationFrame alapján becsültük az első kirajzolást. A választásoknál a négy gombcsoport, az általános reakciónál az összes vizsgált művelet körönkénti leglassabb reakcióját vettük. A kész állapothoz megvártuk az animációk végét. A régi Kezdés gomb színátmenete 160 ms, a választásokon nem volt pulzus.
 
-| Mérés | Hideg első kör | Bemelegített p95 |
-|---|---:|---:|
-| Főoldal LCP | 312 ms | 52 ms |
-| Első játékmódválasztás | 6,2 ms | 9 ms |
-| Műfaj kijelölése | 13,7 ms | 15,4 ms |
-| Indítástól az API-válasz végéig | 68,6 ms | 32,2 ms |
-| Ebből az API-kérés | 66,6 ms | 31,7 ms |
-| Első film kirajzolása / áttűnés vége | 90,6 / 229,7 ms | 55,5 / 187,5 ms |
-| Részletek megnyitása | 6,3 ms | 7,1 ms |
-| Következő film kirajzolása / áttűnés vége | 13,9 / 152,5 ms | 14 / 146,2 ms |
-| Eredmény kirajzolása / áttűnés vége | 14 / 229 ms | 14,1 / 229,1 ms |
+#### A 8. feladat helyi visszamérése
 
-A két JS-fájl együtt 322 137 bájt, a CSS 16 341 bájt tömörítés előtt. Körönkénti p95 a Chrome TaskDuration változására 21,04 ms, a használt JS-memóriára 59,67 MiB, a 25 ms feletti képkockaközökre 0, az erőforráskérésekre 18, ebből 10 poszter, ismétlés nélkül. A mérőprogram és a nyers adatok helyben az `outputs/catalog-5000/browser/pulse-lab.mjs` és `pulse-baseline.json` fájlokban találhatók.
+**2026. december 18.** A 7. feladat utáni felülettel változatlan körülmények között futott le az 1 + 5 + 50 kör. A mérések alatt más tesztet nem futtattunk. A tíz összehasonlítható p95 érték mindegyike célon belül maradt. A hideg indulást külön mutatja a táblázat. A két kirajzolási idő közül az első a becsült megjelenés, a második az összes véges animáció befejezése.
+
+| Mérés | Kiinduló hideg | Kiinduló p95 | Záró hideg | Záró p95 |
+|---|---:|---:|---:|---:|
+| Főoldal LCP | 312 ms | 52 ms | 364 ms | 80 ms |
+| Első játékmódválasztás | 6,2 ms | 9 ms | 30,4 ms | 13,4 ms |
+| Műfaj kijelölése | 13,7 ms | 15,4 ms | 22,1 ms | 14,1 ms |
+| Indítástól az API-válasz végéig | 68,6 ms | 32,2 ms | 63,8 ms | 37,7 ms |
+| Ebből az API-kérés | 66,6 ms | 31,7 ms | 60,7 ms | 36,5 ms |
+| Első film kirajzolása / áttűnés vége | 90,6 / 229,7 ms | 55,5 / 187,5 ms | 102,7 / 380,3 ms | 62,6 / 333,2 ms |
+| Részletek megnyitása | 6,3 ms | 7,1 ms | 187,2 ms | 250,4 ms |
+| Következő film kirajzolása / áttűnés vége | 13,9 / 152,5 ms | 14 / 146,2 ms | 7,4 / 187,3 ms | 8,5 / 187,6 ms |
+| Eredmény kirajzolása / áttűnés vége | 14 / 229 ms | 14,1 / 229,1 ms | 20,8 / 618,1 ms | 14,2 / 611,5 ms |
+
+A részletek korábban azonnal megnyíltak. Most a magasság 240 ms alatt változik. Az első film 280 ms-os felfedést kapott, a következő filmnél a poszter 180 ms-os áttűnése tart tovább a kártya 140 ms-os animációjánál. A filmválogatás helyi válaszidejének ingadozásából egyetlen futáspár alapján nem következik szerveroldali lassulás.
+
+| Erőforrás, körönkénti p95 vagy teljes fájlméret | Kiinduló | Záró | Eltérés |
+|---|---:|---:|---:|
+| JavaScript, tömörítetlen | 322 137 bájt | 329 128 bájt | +6991 bájt (+2,2%) |
+| CSS, tömörítetlen | 16 341 bájt | 23 446 bájt | +7105 bájt (+43,5%) |
+| Chrome főszál, TaskDuration változása | 21,04 ms | 41,76 ms | +20,72 ms (+98,5%) |
+| Használt JS-memória | 59,67 MiB | 52,01 MiB | −7,66 MiB (−12,8%) |
+| 25 ms feletti képkockaközök | 0 | 0 | 0 |
+| Erőforráskérések / poszterek / ismételt poszterek | 18 / 10 / 0 | 18 / 10 / 0 | 0 / 0 / 0 |
+
+A főszál összesített munkaideje nőtt. A hosszabb animációk mellett a megfigyelt képkockaközök száma is változott. Az 50 mért körben kezdetben 0/5327, végül 0/16 112 köz volt 25 ms felett. A hideg körben egy, illetve négy ilyen köz volt. A mérés a játékmód kiválasztásától az eredményig tartott.
+
+**Kiegészítő ellenőrzés.** A főoldali képet az első művelet előtt 720 ms-ig figyelve is 80 ms volt az LCP p95 értéke. Tíz egymást követő, oldalfrissítés nélküli körben kényszerített szemétgyűjtés után a használt JS-memória 3,17-ről 3,63 MiB-ra nőtt. Mind a tíz eredményképernyőn 261 DOM-csomópont és 177 eseményfigyelő maradt. A bemutató végét követő 300 ms-ban a React egyszer sem frissítette újra a kész felületet. A rövid próba tartós memóriaszivárgás kizárására nem elegendő. A részleteket a `final-diagnostic.json` tartalmazza.
+
+**Hideg gombnyomás.** Az első játékmódválasztásnál a 180 ms-os pulzus a kattintástól számítva 217,7 ms után fejeződött be. Az első kirajzolás becslése ekkor 30,4 ms volt. A hideg minta így túllépte a 200 ms-ot. Tíz új, üres gyorsítótárú böngészőkörnyezetben ugyanazon a Chrome-folyamaton belül 187,4–198,4 ms volt a teljes idő. A CSS-időtartam végig 180 ms maradt, a többlet az indítás és a képkockák ütemezése során jelentkezett. Az 50 bemelegített kör maximuma 198,9 ms volt.
+
+**Leghosszabb eredményhirdetés.** Az összehasonlító körben minden film azonos szavazatot kapott, ezért a három nyertes egyszerre jelent meg 600 ms-os bemutatóval. Külön, egy első és két második helyezettel a lépcsőzetes animáció 760 ms. Azonos mintaszámmal az első kirajzolás p95 értéke 14,4 ms, a befejezésé 777,8 ms, a mért maximum 777,9 ms, a hideg első kör 784,2 ms volt. Ismételt poszterletöltés nem történt.
+
+#### Az 4991 filmes katalógus helyi API-mérése
+
+Az elkülönített PostgreSQL-adatbázisban létszámonként öt bemelegítő és 50 mért tízfilmes kört futtattunk. A helyi HTTP-kérések egymást követték. A normál kéréskorlátok érvényben maradtak. Az alkalmazás öt körönként, tíz játékosnál két körönként újraindult. Társas módban az utolsó játékos preferenciáinak beküldése indítja a válogatást. A mérés a válasz feldolgozásáig tartott, a böngésző kirajzolása és az értesítések kézbesítése külön vizsgálat.
+
+| Játékos | Filmválogatás p95 | Leglassabb válogatás | Köztes szavazat p95 | Utolsó szavazat p95 | Eredmény lekérése p95 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 32,3 ms | 33,7 ms | — | — | — |
+| 2 | 46,4 ms | 54,9 ms | 12,8 ms | 12,9 ms | 8,1 ms |
+| 5 | 62,8 ms | 67,0 ms | 13,1 ms | 14,6 ms | 9,0 ms |
+| 10 | 95,3 ms | 98,7 ms | 14,3 ms | 14,7 ms | 10,0 ms |
+
+A projekt gyökeréből a `node_modules\.bin\tsx.cmd --tsconfig server/tsconfig.json server/test/catalog-benchmark.ts --ui-ux` parancs ismétli meg a mérést a [helyi katalógusmentésekkel](../katalogus-5000/teszteles.md#újrafuttatás). Az eredmény az `outputs/catalog-5000/benchmark-ui-ux.json` fájlba kerül. A böngészős mérőprogramok és a `pulse-baseline.json`, `pulse-final.json`, `final-longest.json` fájlok a Gitből kizárt `outputs/catalog-5000/browser` könyvtárban vannak.
 
 ### Automatikus ellenőrzések
 
-- [ ] Futtasd az összes alkalmazástesztet, a TypeScript-ellenőrzést és a production buildet. Ismételd meg az 1–7. feladat elfogadási próbáit.
-- [ ] Hasonlítsd össze az animációk akadozását, a processzor- és memóriahasználatot, a JavaScript- és CSS-méreteket, a hálózati kéréseket és az ismételt képletöltéseket.
-- [ ] Mérd újra az 4991 filmes katalógust egyéni módban, valamint két-, öt- és tízfős szobákban.
-- [ ] Teszteld a lassú hálózatot, a kapcsolatvesztést, az újracsatlakozást, a gyors kattintásokat és az ismételt érintéseket.
+- [x] Futtasd az összes alkalmazástesztet, a TypeScript-ellenőrzést és a production buildet. Ismételd meg az 1–7. feladat elfogadási próbáit.
+- [x] Hasonlítsd össze az animációk akadozását, a processzor- és memóriahasználatot, a JavaScript- és CSS-méreteket, a hálózati kéréseket és az ismételt képletöltéseket.
+- [x] Mérd újra az 4991 filmes katalógust egyéni módban, valamint két-, öt- és tízfős szobákban.
+- [x] Teszteld a lassú hálózatot, a kapcsolatvesztést, az újracsatlakozást, a gyors kattintásokat és az ismételt érintéseket.
+
+**Helyi eredmények, 2026. december 18.** A 25 TypeScript-tesztfájl mind a 211 próbája sikerült, kihagyás nélkül. A hat Python-teszt, az alkalmazás és a mérőprogram TypeScript-ellenőrzése és a production build is sikerült. A filmválogatás, a pontozás és az adatbázis működése változatlan maradt.
+
+| Korábbi feladatok | Chrome 159.0.8154.59 és Edge 159.0.4402.55 |
+|---|---|
+| 1–3. Választás, kibontás, ikonok | Egérrel, billentyűzettel és emulált érintéssel is sikerült a választás, visszavonás, kibontás és megerősítés. Működött a másolás hibakezelése, a névsor frissítése és a kilenc késleltetett állapotváltás. |
+| 4–5. Felfedés és fókusz | Csökkentett mozgással, késő vagy hibás képekkel, frissítés és kapcsolatvesztés után is működött a továbblépés. Az új kör, a párbeszédablakok és a szimulált HTTP 503 utáni mentési újrapróbálkozás sikerült. |
+| 6. Mobilos elrendezés | A nyolc nézetben összesen 192 elrendezés-ellenőrzés, 40 egyéni forgatási próba és mindkét böngészőben a háromfős forgatás is sikerült. |
+| 7. Eredmény | Az egyéni, két-, öt- és tízfős körök végigmentek. A győztes, a holtversenyek, a részleges és üres eredmény, valamint a kapcsolat helyreállítása után megjelenő lista is helyes volt. |
+
+**Javított böngészős próba.** A tízfős ikonpróba először hibát jelzett. A korábbi ellenőrzés csak egymás mellett fogadta el a nevet és a műveleteket. A 6. feladattól keskeny nézetben külön sorba is törhetnek. Az `icon-checks.mjs` most mindkét irányban vizsgálja az átfedést és a soron belüli elhelyezkedést. Az újrafuttatáskor 320, 360, 390 és 430 px szélességen mindkét böngészőben mind a kilenc hosszú név alatt 8 px térköz maradt, túlcsordulás nélkül.
+
+**Emulált lassú hálózat.** A `final-slow-lab.mjs checks` 390 × 844 px-es érintős nézetben 350 ms késleltetést, 1,6 Mbit/s letöltést és 0,75 Mbit/s feltöltést állított be, a helyi tesztképeket külön 400 ms-mal késleltette. Mindkét böngészőben megjelent a várakozás jelzése. Dupla érintésekkel az egyéni válogatás egyszer indult, a kétfős szobában fejenként egy preferenciakérés és tíz különböző filmre tíz szavazat érkezett. A két eredmény sorrendje egyezett.
 
 ### Kézi és éles próbák
 
-- [ ] Ellenőrizd valódi Android-telefonon és iPhone-on Safariban, Wi-Fi-n és mobilinterneten.
+2026. december 18-án a Windows nem jelzett csatlakoztatott teszttelefont. A böngészőben emulált érintés, képernyőforgatás és hálózat eredményei csak a helyi ellenőrzéshez tartoznak. A fizikai próbáknál rögzítsd a készüléket, a rendszer és a böngésző verzióját, a hálózatot, valamint az első film és az eredmény megjelenésének idejét.
+
+- [ ] Android, Chrome, Wi-Fi
+- [ ] Android, Chrome, mobilinternet
+- [ ] iPhone, Safari, Wi-Fi
+- [ ] iPhone, Safari, mobilinternet
 - [ ] Játssz végig közös kört több fizikai eszközön. Ellenőrizd a szinkront és az eredményhirdetést.
 - [ ] Külön engedélyezett élesítés után mérd meg a nyilvános változat válaszidejét is.
 
 ### Elfogadási feltételek
 
-- [ ] A táblázatban szerepelnek az összehasonlítható eredmények. A helyi, emulált, fizikai készülékes és éles eredmények elkülönülnek.
+- [x] A táblázatban szerepelnek az összehasonlítható eredmények. A helyi, emulált, fizikai készülékes és éles eredmények elkülönülnek.
 - [ ] Minden időcélt ellenőriztünk. Az eltérések okát rögzítettük, a javítások után megismételtük az érintett méréseket. Nyitott hiba vagy elmaradt vizsgálat esetén a feladat még folyamatban marad.
+
+## 9. Szobakód
+
+**2026. december 18.** A társas mód kijelölésekor a **Szoba létrehozása** és a **Csatlakozás kóddal** gomb jelenik meg. A házigazda a várószobában a kódra koppintva vagy a **Kód másolása** gombbal oszthatja meg a négy betűt. A **Link másolása** a teljes meghívót másolja. Mindkét művelet külön visszajelzést kap.
+
+A vendég a négy mezőként megjelenő szobakódot egyben beillesztheti. A kisbetűk nagybetűkké alakulnak, a szóközök kimaradnak. A **Csatlakozás** négy betűvel és 1–24 karakteres becenévvel válik elérhetővé. Sikertelen belépés után mindkét érték megmarad. Visszalépéskor a társas mód marad kijelölve.
+
+### Működés
+
+Az új szobákhoz a szerver négy véletlen A–Z betűt rendel. A `016_room_join_code.sql` migráció egyedi `join_code` mezővel egészíti ki a szobákat. Ütközéskor a szerver új kódot generál. A korábbi szobák meghívólinkje változatlanul használható.
+
+A `POST /api/rooms/join-by-code` kérés a `joinCode` és a `nickname` mezőt, valamint a meglévő `Idempotency-Key` fejlécet használja. A rövid kód csak a házigazda szobaadataiban jelenik meg. A sikeres csatlakozás után az eredeti szobaazonosítóval működik a frissítés, az élő kapcsolat és a mentés. A kód új körben megmarad, törléskor vagy lejáratkor érvénytelenné válik. Új vendég csak a várószobába léphet be. Egy forráscímről percenként legfeljebb 20 kódos belépési kérés érkezhet.
+
+### Ellenőrzés
+
+- [x] Az elkülönített PostgreSQL-adatbázisban a kódütközés, az egyidejű belépés, a megtelt szoba, az elindult játék, a törlés, a lejárat és az új kör próbái sikerültek. A 21. kérés korlátozást kapott, a következő percben ismét engedélyezett volt a belépés.
+- [x] A két-, öt- és tízfős játék végigment Chrome 159.0.8154.59 és Edge 159.0.4402.55 böngészőkben. Az öt- és tízfős szobákban a linkkel és a kóddal érkező résztvevők ugyanazt a névsort és végeredményt látták.
+- [x] A 6. feladat nyolc nézetében ellenőriztük a főoldalt, a várószobát és a csatlakozást. A 844 × 390 px-es nézetben a térközök igazítása után mindkét művelet görgetés nélkül elérhető. A vezérlők legalább 48 px magasak.
+- [x] Egérrel, billentyűzettel, emulált érintéssel és csökkentett mozgással ellenőriztük a belépést. A két másolt értéket visszaolvastuk a vágólapról. A beillesztés, hibajavítás, dupla beküldés, oldalfrissítés és visszatérés sikerült.
+- [x] 217/217 alkalmazásteszt, 6/6 Excel-teszt, sikeres TypeScript-ellenőrzés és production build. A biztonsági tesztek külön futtatva is sikerültek (50/50).
+
+A böngészős próbák helyi programjai és képernyőképei a Gitből kizárt `outputs/catalog-5000/browser` mappában vannak (`code-round.mjs`, `code-ui.mjs`, `code-*.png`). A 8. feladat fizikai eszközös és éles ellenőrzései továbbra is nyitottak.
 
 ## Tesztnapló
 
@@ -361,3 +492,7 @@ Minden feladat lezárásakor adj hozzá egy sort. A mérési eredményt vagy a r
 | 2026. december 18. | 3. Crossfade icons with blur | Másolás, nyilak, játékosállapotok és betöltés | Chrome és Edge, asztali és emulált mobilnézet, kapcsolatvesztés és visszacsatlakozás | 77/77 teszt, sikeres build és böngészős próbák. [Az ikonváltás p95 értéke legfeljebb 196,4 ms](#a-3-feladat-visszamérése) | Nincs |
 | 2026. december 18. | 4. Reveal with masks | Moziterem, első kártya, poszterek | Chrome és Edge, nyolc nézet, egyéni, két- és tízfős körök, lassú és hibás képek | 77/77 teszt, sikeres build és böngészős próbák. [A 450 továbblépés p95 értéke 187,7 ms](#a-4-feladat-visszamérése) | Nincs |
 | 2026. december 18. | 5. Stage the focus | Kijelölés, fókusz, gombállapotok és megerősítő ablakok | Chrome és Edge, egér, billentyűzet, emulált érintés és kényszerszínek, háromfős újraindítás | 77/77 teszt, sikeres build, 14/14 egyéni próba és mind a hat megerősítés mindkét böngészőben. [Kijelölés p95 értéke 8,2 ms, teljes átmenet 194,6 ms](#az-5-feladat-visszamérése) | A közös futás HTTP 429 hibája után az Edge külön futása sikerült. |
+| 2026. december 18. | 6. Fitts's Law | Érintési felületek, szavazógombok, meghívó és szobakezelés | Chrome és Edge, nyolc nézet, emulált érintés és forgatás | 77/77 teszt, sikeres build, 192/192 elrendezés, 40/40 egyéni forgatás és háromfős szobapróba. [Mért érintési területek](#a-6-feladat-visszamérése) | A fizikai készülékes vizsgálat a 8. feladat része. |
+| 2026. december 18. | 7. A nyertes film mozis bemutatása | Eredményfüggő főcím, egyszeri felfedés, holtverseny, poszterek | Chrome és Edge, nyolc nézet, egyéni, két-, öt- és tízfős körök | 78/78 teszt, sikeres build, öt eredményállapot. [Teljes bemutató p95 értéke 771,7 ms](#a-7-feladat-visszamérése) | A HTTP 429 után a külön futtatott társas próbák sikerültek. |
+| 2026. december 18. | 8. Doherty Threshold, folyamatban | Összehasonlító mérés és az 1–7. feladat ismételt próbái | Helyi Chrome és Edge, emulált mobil és lassú hálózat, 4991 film | 211/211 alkalmazásteszt, 6/6 Excel-teszt, sikeres build. [Mind a tíz helyi p95 cél teljesült](#a-8-feladat-helyi-visszamérése) | Az első hideg pulzus 217,7 ms volt. A fizikai mobilpróbák, a többeszközös kör és a külön engedélyhez kötött éles mérés hátravan. |
+| 2026. december 18. | 9. Szobakód | Négybetűs kód, kétféle meghívás és közös várószoba | Chrome és Edge, nyolc nézet, két-, öt- és tízfős körök | [217/217 alkalmazásteszt, 6/6 Excel-teszt és sikeres build](#9-szobakód) | Élesítés előtt a 016-os migráció szükséges. |
