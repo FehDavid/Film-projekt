@@ -1,4 +1,4 @@
-import type { RoomErrorCode, RoomSnapshot, RoomStage } from '../shared/rooms'
+import { roomCodePattern, type RoomErrorCode, type RoomSnapshot, type RoomStage } from '../shared/rooms'
 import { isFamiliarity, isGenre, isMovie, isMovieId, isMovieMetadataById, isRecord } from './movie-data'
 import { votes } from './results'
 
@@ -71,7 +71,7 @@ function isInviteUrl(value: unknown, code: string): boolean {
 }
 
 export function isRoomSnapshot(value: unknown): value is RoomSnapshot {
-  return isRecord(value) && typeof value.code === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value.code)
+  return isRecord(value) && typeof value.code === 'string' && roomCodePattern.test(value.code)
     && (value.joinCode === undefined || (typeof value.joinCode === 'string' && /^[A-Z]{4}$/.test(value.joinCode)))
     && roomStages.has(value.stage) && isCount(value.revision)
     && Array.isArray(value.participants) && value.participants.every(participant => isMember(participant))

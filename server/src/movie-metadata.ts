@@ -1,7 +1,8 @@
 import { BadRequestException, Controller, Get, Header, Inject, Logger, Query } from '@nestjs/common'
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool } from 'pg'
+import { withTransaction } from './database-transaction.js'
 import type { MovieMetadata, MovieMetadataById } from '../../shared/movie-metadata.js'
 import { saveCatalogEvidence } from './movie-catalog-quality.js'
 import { requestReelDbMetadata, writeMovieMetadata } from './movie-metadata-sync.js'
@@ -12,6 +13,7 @@ const maxAttempts = 3
 const maxRequestedIds = 10
 const maxIdLength = 64
 const maxTimerDelay = 2_147_483_647
+const processingRetryDelay = 10_000
 const dayMs = 86_400_000
 
 interface QueuedMovie {
@@ -58,7 +60,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
   private readonly lifetime = new AbortController()
   private active = false
   private running?: Promise<void>
-  private timer?: NodeJS.Timeout
+  private timer?: { handle: NodeJS.Timeout; kind: 'normal' | 'retry' }
   private wakeRequested = false
 
   constructor(
@@ -119,31 +121,42 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     this.active = false
+    this.wakeRequested = false
+    clearTimeout(this.timer?.handle)
+    this.timer = undefined
     this.lifetime.abort()
-    clearTimeout(this.timer)
     await this.running
   }
 
   wake(): void {
-    if (!this.active || !this.apiKey) return
-    clearTimeout(this.timer)
+    // The retry will pick up all work queued during the mandatory wait.
+    if (!this.active || !this.apiKey || this.timer?.kind === 'retry') return
+    if (this.running) {
+      this.wakeRequested = true
+      return
+    }
+    clearTimeout(this.timer?.handle)
     this.timer = undefined
-    this.wakeRequested = true
-    if (this.running) return
-
+    this.wakeRequested = false
     this.running = this.drain(this.apiKey).catch(() => {
+      if (!this.active) return
+      this.wakeRequested = false
       this.logger.warn('The metadata queue could not be processed.')
-      this.schedule(10_000)
+      this.schedule(processingRetryDelay, 'retry')
     }).finally(() => {
       this.running = undefined
       if (this.wakeRequested) this.wake()
     })
   }
 
-  private schedule(waitMs: number): void {
+  private schedule(waitMs: number, kind: 'normal' | 'retry' = 'normal'): void {
     if (!this.active) return
-    this.timer = setTimeout(() => this.wake(), Math.min(maxTimerDelay, waitMs))
-    this.timer.unref()
+    const handle = setTimeout(() => {
+      this.timer = undefined
+      this.wake()
+    }, Math.min(maxTimerDelay, waitMs))
+    handle.unref()
+    this.timer = { handle, kind }
   }
 
   private async drain(apiKey: string): Promise<void> {
@@ -163,7 +176,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
   }
 
   private claim(): Promise<Claim | { waitMs: number | null }> {
-    return this.inTransaction(async db => {
+    return withTransaction(this.pool, async db => {
       // Serialize claims and cooldown changes across app instances. The transaction ends before HTTP starts.
       await db.query('SELECT 1 FROM film_app.reeldb_request_gate WHERE singleton FOR UPDATE')
       const { rows: [movie] } = await db.query<QueuedMovie>(`SELECT j.movie_id, c.imdb_id, j.attempts, j.round_priority,
@@ -213,7 +226,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
       values = result.values
     }
 
-    await this.inTransaction(async db => {
+    await withTransaction(this.pool, async db => {
       if (values || plot || evidence) {
         const claimed = await db.query(values
           ? 'DELETE FROM film_app.movie_metadata_jobs WHERE movie_id = $1 AND lease_token = $2'
@@ -241,21 +254,6 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
             AND nullif(btrim(synopsis), '') IS NULL AND synopsis_source IS NULL AND synopsis_issue IS NULL`, [movie_id, imdb_id])
       }
     })
-  }
-
-  private async inTransaction<T>(work: (db: PoolClient) => Promise<T>): Promise<T> {
-    const db = await this.pool.connect()
-    try {
-      await db.query('BEGIN')
-      const result = await work(db)
-      await db.query('COMMIT')
-      return result
-    } catch (error) {
-      await db.query('ROLLBACK').catch(() => {})
-      throw error
-    } finally {
-      db.release()
-    }
   }
 }
 

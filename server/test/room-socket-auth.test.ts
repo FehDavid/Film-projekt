@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test'
 import { io, type Socket } from 'socket.io-client'
 import { ErrorMonitor } from '../src/error-monitor.js'
 import { RoomEvents } from '../src/room-events.js'
-import { RoomError } from '../src/room-input.js'
+import { RoomError, tokenHash } from '../src/room-input.js'
 import { createRoomRateLimits } from '../src/room-rate-limits.js'
 import type { Rooms } from '../src/rooms.js'
 
@@ -44,9 +44,24 @@ async function startRoomEvents(context: TestContext, authenticate: Rooms['authen
       })
     })
     socket.connect()
-    return { socket, outcome }
+    return { socket, outcome, events }
   }
 }
+
+test('orders personal and shared room revisions independently', async context => {
+  const connect = await startRoomEvents(context, async () => {})
+  const { socket, outcome, events } = connect()
+  assert.equal(await outcome, 'connected')
+  const received: { revision: number }[] = []
+  socket.on('room:changed', event => received.push(event))
+  events.publish(auth.code, 4, tokenHash(auth.token))
+  events.publish(auth.code, 3, tokenHash(auth.token))
+  events.publish(auth.code, 3)
+  events.publish(auth.code, 3)
+  events.publish(auth.code, 5)
+  await context.waitFor(() => assert.equal(received.at(-1)?.revision, 5))
+  assert.deepEqual(received, [{ revision: 4 }, { revision: 3 }, { revision: 5 }])
+})
 
 test('preserves the membership rejection code on both room transports', async context => {
   const connect = await startRoomEvents(context, async () => { throw new RoomError('AUTH_REQUIRED') })
@@ -61,9 +76,8 @@ test('disconnects a room socket when membership is revoked before its subscripti
     if (++checks === 2) throw new RoomError('AUTH_REQUIRED')
   })
   const { socket, outcome } = connect()
-  const disconnected = once(socket, 'disconnect', { signal: AbortSignal.timeout(2_000) })
   assert.equal(await outcome, 'connected')
-  await disconnected
+  await context.waitFor(() => assert(socket.disconnected), { timeout: 2000 })
   assert.equal(checks, 2)
 })
 

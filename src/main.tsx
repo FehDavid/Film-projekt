@@ -7,7 +7,7 @@ import { genres, type Familiarity, type Genre, type Movie, type Preference } fro
 import { requestSoloRound, useRoundMetadata } from './movie-api'
 import { getResults, orderForDisplay, votes, type RankedMovieResult, type RoundResult, type Vote } from './results'
 import {
-  closeRoom, createRoom, deleteRoom, forgetRoomToken, getRoom, joinRoom, joinRoomByCode, leaveRoom, readRoomToken,
+  closeRoom, createRoom, deleteRoom, forgetRoomToken, getRoom, joinRoom, joinRoomByCode, leaveRoom, loadRoomInvite, readRoomToken,
   removeLobbyParticipant, removeRoundParticipant, restartRoom, RoomError, setRoomNickname, startRoom, submitRoomPreference, submitRoomVote,
 } from './room-api'
 import { terminalRoomError, useRoomUpdates, type TerminalRoomError } from './room-updates'
@@ -621,15 +621,7 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
   useEffect(() => {
     if (initialSnapshot) return
     const request = new AbortController()
-    const savedToken = readRoomToken(code)
-
-    getRoom(code, savedToken, request.signal).catch(error => {
-      if (savedToken && error instanceof RoomError && error.code === 'AUTH_REQUIRED') {
-        forgetRoomToken(code)
-        return getRoom(code, null, request.signal)
-      }
-      throw error
-    }).then(next => {
+    loadRoomInvite(code, request.signal).then(next => {
       if (!request.signal.aborted) updateSnapshot(next)
     }).catch(error => {
       if (request.signal.aborted) return

@@ -12,6 +12,7 @@ import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
 import type { Preference } from '../../src/catalog.js'
 import { RoomError } from '../src/room-input.js'
+import { withTransaction } from '../src/database-transaction.js'
 import { Rooms } from '../src/rooms.js'
 import { stopTestPostgres } from './stop-test-postgres.js'
 
@@ -65,6 +66,23 @@ after(async () => {
   await pool?.end()
   await admin?.end()
   await stopTestPostgres(cluster, workingDir)
+})
+
+test('a terminated backend during a query releases the session and the next room request succeeds', async () => {
+  const isolated = new Pool({ connectionString: pool!.options.connectionString, max: 1 })
+  try {
+    await assert.rejects(withTransaction(isolated, async db => {
+      const { rows: [{ pid }] } = await db.query('SELECT pg_backend_pid() AS pid')
+      await Promise.all([db.query('SELECT pg_sleep(5)'), admin.query('SELECT pg_terminate_backend($1)', [pid])])
+    }), /terminat|connection/i)
+    assert.equal(isolated.totalCount, 0)
+    const service = new Rooms(isolated, 'http://127.0.0.1:5173', () => {}, {
+      enqueue: async () => false, list: async () => ({}), wake: () => {},
+    })
+    assert.equal((await service.create(newHash())).viewer?.role, 'host')
+    assert.equal(isolated.idleCount, 1)
+    assert.equal(isolated.waitingCount, 0)
+  } finally { await isolated.end() }
 })
 
 async function group(guestCount = 1) {

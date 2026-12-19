@@ -20,6 +20,10 @@ const rejectedTransportTimeout = 1_000
 
 class SocketAuthorizationBusy extends Error {}
 
+function memberChannel(code: string, hash: string) {
+  return `room-member:${code}:${hash}`
+}
+
 export class RoomEvents implements BeforeApplicationShutdown {
   private io?: Server<Record<never, never>, OutgoingEvents, Record<never, never>, RoomSocketData>
   private readonly lastPublished = new Map<string, number>()
@@ -97,7 +101,7 @@ export class RoomEvents implements BeforeApplicationShutdown {
       const { code, hash, authorizationDeadline } = socket.data
       socket.use((_packet, next) => next(new Error('INVALID_INPUT')))
       socket.on('error', () => socket.disconnect(true))
-      void socket.join([`room:${code}`, `room-member:${code}:${hash}`])
+      void socket.join([`room:${code}`, memberChannel(code, hash)])
       void authorize(socket.data, authorizationDeadline).catch(error => {
         if (!(error instanceof RoomError || error instanceof SocketAuthorizationBusy)) monitor.report('socket')
         socket.disconnect(true)
@@ -112,15 +116,15 @@ export class RoomEvents implements BeforeApplicationShutdown {
   }
 
   disconnectMember(code: string, hash: string): void {
-    this.io?.in(`room-member:${code}:${hash}`).disconnectSockets(true)
+    this.io?.in(memberChannel(code, hash)).disconnectSockets(true)
   }
 
-  publish(code: string, revision: number): void {
-    const room = `room:${code}`
-    if (!this.io?.of('/').adapter.rooms.has(room) || revision <= (this.lastPublished.get(room) ?? -1)) return
+  publish(code: string, revision: number, memberHash?: string): void {
+    const channel = memberHash === undefined ? `room:${code}` : memberChannel(code, memberHash)
+    if (!this.io?.of('/').adapter.rooms.has(channel) || revision <= (this.lastPublished.get(channel) ?? -1)) return
 
-    this.lastPublished.set(room, revision)
-    this.io.to(room).emit('room:changed', { revision })
+    this.lastPublished.set(channel, revision)
+    this.io.to(channel).emit('room:changed', { revision })
   }
 
   beforeApplicationShutdown(): void {

@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withTransaction } from './database-transaction.js'
 import { letterboxdYears, firstCatalogYear, minimumFeatureMinutes } from '../../shared/movie-catalog-policy.js'
 import type { RoomSnapshot, RoomStage, RoundSnapshot, StartRoomRequest } from '../../shared/rooms.js'
 import { roundSize, selectMovies } from '../../src/catalog.js'
@@ -32,7 +33,7 @@ interface Membership extends Viewer {
 
 type DepartingMember = Pick<Membership, 'id' | 'role'> & { hash: string }
 type MaintenanceRoom = Pick<LockedRoom, 'id' | 'stage'> & { code: string; roundId: string }
-type RoomMutation = boolean | 'metadata-queued'
+type RoomMutation = boolean | 'metadata-queued' | 'member-only'
 
 interface RoundEntry {
   id: string
@@ -55,7 +56,7 @@ export class Rooms {
   constructor(
     private readonly pool: Pool,
     private readonly publicOrigin: string,
-    private readonly publishChange: (code: string, revision: number) => void,
+    private readonly publishChange: (code: string, revision: number, memberHash?: string) => void,
     private readonly metadata: Pick<MovieMetadataStore, 'enqueue' | 'wake' | 'list'>,
     private readonly connections: {
       disconnectRoom?: (code: string) => void
@@ -65,7 +66,7 @@ export class Rooms {
   ) {}
 
   async startSoloRound(requestId: string, preference: Preference, excludeMovieIds: readonly string[] = []): Promise<MovieSelection> {
-    const { selection, metadataQueued } = await this.transaction(async client => {
+    const { selection, metadataQueued } = await withTransaction(this.pool, async client => {
       await this.lockToken(client, `solo:${requestId}`)
       const { rows: [previous] } = await client.query<{ selection: MovieSelection }>(
         `WITH expired AS (
@@ -88,7 +89,7 @@ export class Rooms {
   }
 
   async create(hash: string): Promise<RoomSnapshot> {
-    return this.transaction(async (client) => {
+    return withTransaction(this.pool, async (client) => {
       await this.lockToken(client, hash)
       const existing = await this.membership(client, hash, true)
       if (existing) {
@@ -143,7 +144,7 @@ export class Rooms {
   }
 
   async leave(code: string, hash: string): Promise<void> {
-    const { revision, metadataQueued } = await this.transaction(async client => {
+    const { revision, metadataQueued } = await withTransaction(this.pool, async client => {
       const room = await this.lockRoom(client, code)
       const member = await this.requireMember(client, code, hash)
       const { rows: [round] } = await client.query<{ id: string }>(
@@ -158,7 +159,7 @@ export class Rooms {
   }
 
   async removeLobbyParticipant(code: string, hash: string, revision: number, participantId: string): Promise<RoomSnapshot> {
-    const { departed, snapshot } = await this.transaction(async client => {
+    const { departed, snapshot } = await withTransaction(this.pool, async client => {
       const room = await this.lockRoom(client, code)
       const host = await this.requireMember(client, code, hash)
       if (host.role !== 'host') throw new RoomError('HOST_ONLY')
@@ -193,7 +194,7 @@ export class Rooms {
   }
 
   async deleteRoom(code: string, hash: string): Promise<void> {
-    await this.transaction(async client => {
+    await withTransaction(this.pool, async client => {
       const room = await this.lockRoom(client, code)
       const member = await this.requireMember(client, code, hash)
       if (member.role !== 'host') throw new RoomError('HOST_ONLY')
@@ -215,7 +216,7 @@ export class Rooms {
   private async sweepExpired(): Promise<boolean> {
     const deadline = performance.now() + RETENTION_BUDGET_MS
     for (let batch = 0; batch < RETENTION_MAX_BATCHES && performance.now() < deadline; batch++) {
-      const { expired, soloCount, archivedCount } = await this.transaction(async client => {
+      const { expired, soloCount, archivedCount } = await withTransaction(this.pool, async client => {
         await client.query("SET LOCAL statement_timeout = '1s'; SET LOCAL lock_timeout = '500ms'")
         const { rows: expired } = await client.query<Pick<MaintenanceRoom, 'id' | 'code'>>(
           `SELECT code, film_app.purge_room(id) FROM (
@@ -255,7 +256,7 @@ export class Rooms {
   }
 
   private async maintainPresence(): Promise<void> {
-    const updated = await this.transaction(async client => {
+    const updated = await withTransaction(this.pool, async client => {
       const { rows: rooms } = await client.query<MaintenanceRoom>(
         `WITH stale_rooms AS MATERIALIZED (
            SELECT DISTINCT member.room_id FROM film_app.participants AS member
@@ -470,7 +471,8 @@ export class Rooms {
          VALUES ($1, $2, $3, $4)`,
         [roundId, entry.id, movie.movieId, vote],
       )
-      return true
+      // Only finishing the ballot changes another player's view.
+      return movies.some(candidate => candidate !== movie && candidate.vote === null) ? 'member-only' : true
     })
   }
 
@@ -820,35 +822,15 @@ export class Rooms {
     hash: string,
     change: (client: PoolClient) => Promise<RoomMutation>,
   ): Promise<RoomSnapshot> {
-    const { changed, snapshot } = await this.transaction(async (client) => {
+    const { changed, snapshot } = await withTransaction(this.pool, async (client) => {
       const changed = await change(client)
       if (changed) await this.bumpRevision(client, code, true)
       return { changed, snapshot: await this.snapshot(client, code, hash) }
     })
     if (changed) {
-      this.publishChange(code, snapshot.revision)
+      this.publishChange(code, snapshot.revision, changed === 'member-only' ? hash : undefined)
       if (changed === 'metadata-queued') this.metadata.wake()
     }
     return snapshot
-  }
-
-  private async transaction<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect()
-    let discardClient = false
-    try {
-      await client.query('BEGIN')
-      const result = await operation(client)
-      await client.query('COMMIT')
-      return result
-    } catch (error) {
-      try {
-        await client.query('ROLLBACK')
-      } catch {
-        discardClient = true
-      }
-      throw error
-    } finally {
-      client.release(discardClient)
-    }
   }
 }

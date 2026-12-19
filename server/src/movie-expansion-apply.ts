@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
+import { withTransaction } from './database-transaction.js'
 import omissions from '../scripts/expansion-omissions.json' with { type: 'json' }
 import { catalogOverrides } from '../../shared/catalog-editorial.js'
 import { catalogTarget, letterboxdYears } from '../../shared/movie-catalog-policy.js'
@@ -166,15 +167,13 @@ export function previewExpansion(
 export async function applyExpansion(
   pool: Pool, after: readonly ExpansionMovie[], review: ReturnType<typeof previewExpansion>, backupPath: string,
 ) {
-  const db = await pool.connect()
-  try {
-    await db.query('BEGIN')
+  return withTransaction(pool, async (db, rollbackOnly) => {
     await db.query("SET LOCAL lock_timeout = '10s'")
     await db.query('LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE')
     await db.query('LOCK TABLE film_app.movie_catalog, film_app.movie_metadata, film_app.movie_catalog_evidence IN SHARE ROW EXCLUSIVE MODE')
     const before = await readExpansionCatalog(db)
     if (fingerprint(before.filter(movie => movie.catalogActive)) === review.selection && fingerprint(after) === review.selection) {
-      await db.query('ROLLBACK')
+      rollbackOnly()
       return { added: 0, repaired: 0, archived: 0 }
     }
     const current = previewExpansion(before, after, review.failedPosterIds, review.edition)
@@ -230,12 +229,6 @@ export async function applyExpansion(
       || fingerprint(stored.filter(movie => !movie.catalogActive)) !== fingerprint(inactive)) {
       throw new Error('Stored catalog differs from preview.')
     }
-    await db.query('COMMIT')
     return { added: current.added.length, repaired: current.repaired.length, archived: current.archived.length }
-  } catch (error) {
-    await db.query('ROLLBACK').catch(() => undefined)
-    throw error
-  } finally {
-    db.release()
-  }
+  })
 }

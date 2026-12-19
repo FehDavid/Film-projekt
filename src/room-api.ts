@@ -1,67 +1,42 @@
-import type { RoomErrorCode, RoomSnapshot, StartRoomRequest } from '../shared/rooms'
+import { roomCodePattern, type RoomErrorCode, type RoomSnapshot, type StartRoomRequest } from '../shared/rooms'
 import type { Preference } from './movie-types'
 import type { Vote } from './results'
 import { isRecord } from './movie-data'
 import { requestDeadline } from './request-deadline'
 import { isRoomSnapshot, readRoomErrorCode } from './room-snapshot'
+import { forgetRoomToken, getToken, idempotencyKey, knownRoomCodes, readRoomToken, rememberRoom,
+  roomForJoinCode, setToken, type StorageArea } from './room-storage'
 
-type StorageArea = 'localStorage' | 'sessionStorage'
-const fallbackTokens = new Map<string, string>()
+export { forgetRoomToken, readRoomToken }
+
 const pendingCreateKey = 'ma-nalam-film:pending-room-create:v2'
 const pendingJoinKey = (code: string) => `ma-nalam-film:pending-room-join:${code}`
-const joinCodeKey = (joinCode: string) => `ma-nalam-film:join-code:${joinCode}`
-const roomKey = (code: string) => `ma-nalam-film:room:${code}`
 const roomRequestTimeout = 8000
+// All room snapshots share one source limit, including reads after an uncertain save.
+let snapshotRetryAt = 0
 
 export class RoomError extends Error {
   readonly code: RoomErrorCode
+  readonly retryAt?: number
 
-  constructor(code: RoomErrorCode) {
+  constructor(code: RoomErrorCode, retryAt?: number) {
     super(code)
     this.name = 'RoomError'
     this.code = code
+    this.retryAt = retryAt
   }
 }
 
-function getToken(area: StorageArea, key: string) {
-  try {
-    return globalThis[area].getItem(key) ?? fallbackTokens.get(key) ?? null
-  } catch {
-    return fallbackTokens.get(key) ?? null
-  }
-}
-
-function setToken(area: StorageArea, key: string, token: string | null) {
-  if (token === null) fallbackTokens.delete(key)
-  else fallbackTokens.set(key, token)
-  try {
-    if (token === null) globalThis[area].removeItem(key)
-    else globalThis[area].setItem(key, token)
-  } catch {
-    // Keep the credential for retries during this visit if storage is blocked.
-  }
-}
-
-function idempotencyKey(area: StorageArea, key: string) {
-  const saved = getToken(area, key)
-  if (saved) return saved
-
-  const bytes = crypto.getRandomValues(new Uint8Array(32))
-  const nonce = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-  setToken(area, key, nonce)
-  return nonce
-}
-
-export function readRoomToken(code: string) {
-  return getToken('localStorage', roomKey(code))
-}
-
-export function forgetRoomToken(code: string) {
-  setToken('localStorage', roomKey(code), null)
+function retryDeadline(header: string | null) {
+  if (!header) return
+  const now = Date.now()
+  const deadline = /^\d+$/.test(header) ? now + Number(header) * 1000
+    : header.endsWith(' GMT') ? Date.parse(header) : NaN
+  if (Number.isSafeInteger(deadline) && deadline > now) return deadline
 }
 
 function roomPath(code: string) {
-  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(code)) throw new RoomError('ROOM_NOT_FOUND')
+  if (!roomCodePattern.test(code)) throw new RoomError('ROOM_NOT_FOUND')
   return `/api/rooms/${code}`
 }
 
@@ -69,7 +44,7 @@ async function requestRoomData(
   path: string,
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   token: string | null,
-  body?: { nickname: string; joinCode?: string } | StartRoomRequest
+  body?: { nickname: string; joinCode?: string; knownRoomCodes?: string[] } | StartRoomRequest
     | { roundId: string } | (Preference & { roundId: string }) | { roundId: string; vote: Vote },
   signal?: AbortSignal,
   idempotency?: string,
@@ -86,6 +61,11 @@ async function requestRoomData(
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     if (response.status === 204) return undefined
+    if (response.status === 429) {
+      const retryAt = retryDeadline(response.headers.get('Retry-After'))
+      if (method === 'GET' && retryAt) snapshotRetryAt = Math.max(snapshotRetryAt, retryAt)
+      throw new RoomError('RATE_LIMITED', retryAt)
+    }
     const data: unknown = await response.json()
     if (!response.ok) throw new RoomError(readRoomErrorCode(data))
     return data
@@ -107,14 +87,13 @@ async function requestRoomEmpty(...request: Parameters<typeof requestRoomData>) 
   if (await requestRoomData(...request) !== undefined) throw new RoomError('SERVICE_UNAVAILABLE')
 }
 
-function saveRoomSession(data: unknown, area: StorageArea, pendingKey: string, code?: string) {
+function saveRoomSession(data: unknown, area: StorageArea, pendingKey: string, code?: string, joinCode?: string) {
   if (!isRecord(data) || !isRoomSnapshot(data.room)
     || (code !== undefined && data.room.code !== code)
     || typeof data.token !== 'string' || !/^[a-f0-9]{64}$/.test(data.token)) {
     throw new RoomError('SERVICE_UNAVAILABLE')
   }
-  setToken('localStorage', roomKey(data.room.code), data.token)
-  if (data.room.joinCode) setToken('localStorage', joinCodeKey(data.room.joinCode), data.room.code)
+  rememberRoom(data.room.code, joinCode ?? data.room.joinCode, data.token)
   setToken(area, pendingKey, null)
   return data.room
 }
@@ -126,42 +105,72 @@ export async function createRoom() {
 }
 
 export async function getRoom(code: string, token: string | null, signal?: AbortSignal) {
+  if (Date.now() < snapshotRetryAt) throw new RoomError('RATE_LIMITED', snapshotRetryAt)
+  snapshotRetryAt = 0
   return requestRoom(roomPath(code), 'GET', token, undefined, signal)
 }
 
-export function joinRoom(code: string, nickname: string, signal?: AbortSignal) {
-  return requestMembership({ code }, nickname, signal)
+async function restoreRoomSession(code: string, signal?: AbortSignal, joinCode?: string) {
+  const token = readRoomToken(code)
+  if (!token) return null
+  try {
+    const room = await getRoom(code, token, signal)
+    if (room.code !== code || !room.viewer) throw new RoomError('SERVICE_UNAVAILABLE')
+    rememberRoom(code, joinCode ?? room.joinCode)
+    return room
+  } catch (error) {
+    if (signal?.aborted || !(error instanceof RoomError)
+      || (error.code !== 'AUTH_REQUIRED' && error.code !== 'ROOM_NOT_FOUND')) throw error
+    // Another tab may have replaced the credential while the request was in flight.
+    if (readRoomToken(code) !== token) throw error
+    forgetRoomToken(code)
+    if (error.code === 'ROOM_NOT_FOUND' && !joinCode) throw error
+    return null
+  }
+}
+
+export async function loadRoomInvite(code: string, signal?: AbortSignal) {
+  return await restoreRoomSession(code, signal) ?? getRoom(code, null, signal)
+}
+
+export async function joinRoom(code: string, nickname: string, signal?: AbortSignal) {
+  return await restoreRoomSession(code, signal) ?? requestMembership({ code }, nickname, signal)
 }
 
 export async function joinRoomByCode(value: string, nickname: string, signal?: AbortSignal) {
   if (!/^[A-Za-z]{4}$/.test(value)) throw new RoomError('INVALID_INPUT')
   const joinCode = value.toUpperCase()
-  const key = joinCodeKey(joinCode)
-  const known = getToken('localStorage', key)
-  const token = known && readRoomToken(known)
-  // A host or a returning guest must not take a second seat on the same device.
-  if (known && token) {
-    try {
-      return await getRoom(known, token, signal)
-    } catch (error) {
-      if (!(error instanceof RoomError && (error.code === 'AUTH_REQUIRED' || error.code === 'ROOM_NOT_FOUND'))) throw error
-      setToken('localStorage', key, null)
-    }
-  }
-  const room = await requestMembership({ joinCode }, nickname, signal)
-  setToken('localStorage', key, room.code)
-  return room
+  const known = roomForJoinCode(joinCode)
+  const restored = known ? await restoreRoomSession(known, signal, joinCode) : null
+  return restored ?? requestMembership({ joinCode }, nickname, signal)
 }
 
 async function requestMembership(invite: { code: string } | { joinCode: string }, nickname: string, signal?: AbortSignal) {
   const code = 'code' in invite ? invite.code : undefined
   const path = code !== undefined ? `${roomPath(code)}/join` : '/api/rooms/join-by-code'
-  const key = pendingJoinKey('joinCode' in invite ? `short:${invite.joinCode}` : invite.code)
-  const body = 'joinCode' in invite ? { nickname, joinCode: invite.joinCode } : { nickname }
+  const joinCode = 'joinCode' in invite ? invite.joinCode : undefined
+  const key = pendingJoinKey(code ?? `short:${joinCode}`)
   const nonce = idempotencyKey('localStorage', key)
   try {
-    const data = await requestRoomData(path, 'POST', null, body, signal, nonce)
-    return saveRoomSession(data, 'localStorage', key, code)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const known = joinCode ? knownRoomCodes() : []
+      const body = { nickname, joinCode, knownRoomCodes: known.length ? known : undefined }
+      const data = await requestRoomData(path, 'POST', null, body, signal, nonce)
+      if (!isRecord(data) || !('resumeCode' in data)) {
+        return saveRoomSession(data, 'localStorage', key, code, joinCode)
+      }
+      if (!joinCode || typeof data.resumeCode !== 'string' || !known.includes(data.resumeCode)
+        || Object.keys(data).length !== 1 || !readRoomToken(data.resumeCode)) {
+        throw new RoomError('SERVICE_UNAVAILABLE')
+      }
+      const room = await restoreRoomSession(data.resumeCode, signal, joinCode)
+      if (room) {
+        setToken('localStorage', key, null)
+        return room
+      }
+      // A revoked membership was removed from storage. Retry once without that ID.
+    }
+    throw new RoomError('SERVICE_UNAVAILABLE')
   } catch (error) {
     if (error instanceof RoomError && error.code === 'AUTH_REQUIRED' && getToken('localStorage', key) === nonce) {
       setToken('localStorage', key, null)

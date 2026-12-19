@@ -89,7 +89,7 @@ export async function createApp({ pool, publicOrigin, reeldbApiKey, metadataFetc
   if (renderDist && !production) throw new Error('Render hosting requires production mode.')
   const limits = createRoomRateLimits({ proxy: renderDist ? 'render' : production ? 'loopback' : 'direct' })
   const metadata = new MovieMetadataStore(pool, reeldbApiKey, metadataFetch, prefillCatalog, Boolean(renderDist))
-  const rooms = new Rooms(pool, origin.origin, (code, revision) => events.publish(code, revision), metadata, {
+  const rooms = new Rooms(pool, origin.origin, events.publish.bind(events), metadata, {
     disconnectRoom: code => events.disconnectRoom(code),
     disconnectMember: (code, hash) => events.disconnectMember(code, hash),
   })

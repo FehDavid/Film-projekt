@@ -6,6 +6,7 @@ import { catalogNonFeatureIds, catalogOverrides } from '../../shared/catalog-edi
 import { isSelectableCatalogMovie, minimumFeatureMinutes, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
 import type { Genre } from '../../src/movie-types.js'
 import { makePool } from '../src/database.js'
+import { withTransaction } from '../src/database-transaction.js'
 import { catalogCoverage, type CatalogImportMovie } from '../src/movie-catalog-import.js'
 
 interface CatalogRow {
@@ -104,9 +105,7 @@ async function main() {
     }
     if (!applied) throw new Error('Apply migration 015 before applying the catalogue repair.')
     const approved: { fingerprint: string } = JSON.parse(await readFile(values.input!, 'utf8'))
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
+    const summary = await withTransaction(pool, async client => {
       await client.query("SET LOCAL lock_timeout = '10s'")
       await client.query('LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE')
       await client.query('LOCK TABLE film_app.movie_catalog IN SHARE ROW EXCLUSIVE MODE')
@@ -131,15 +130,10 @@ async function main() {
       if (after.changes.length || after.active !== repair.active || after.total !== repair.total) {
         throw new Error('The repaired catalogue did not match the preview.')
       }
-      await client.query('COMMIT')
-      console.log(JSON.stringify({ corrected: repair.corrected, active: repair.active, archived: repair.archived.length,
-        total: repair.total, written: written.length, manualReview: repair.manualReview.length }))
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined)
-      throw error
-    } finally {
-      client.release()
-    }
+      return { corrected: repair.corrected, active: repair.active, archived: repair.archived.length,
+        total: repair.total, written: written.length, manualReview: repair.manualReview.length }
+    })
+    console.log(JSON.stringify(summary))
   } finally {
     await pool.end()
   }

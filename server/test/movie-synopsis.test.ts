@@ -179,7 +179,7 @@ test('publishes only matched and verified Gemini batch rows and retries invalid 
     return geminiReply('SKIP')
   })
   assert.equal(exhausted.kind, 'idle')
-  assert(exhausted.waitMs > 0)
+  assert(exhausted.waitMs !== undefined && exhausted.waitMs > 0)
   assert.equal(calls, 4)
 })
 
@@ -278,6 +278,31 @@ test('pauses generation across workers for provider quota without incrementing a
   assert.equal(calls, 0)
   assert.equal((await owner.query('SELECT synopsis_attempts FROM film_app.movie_catalog')).rows[0].synopsis_attempts, 0)
   await owner.query("UPDATE film_app.movie_synopsis_provider_gate SET cooldown_until = '-infinity'")
+})
+
+test('losing the locked session aborts HTTP and a new worker can resume without losing an attempt', async () => {
+  await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity, synopsis_source)
+    VALUES ('a', 'tt0000001', 'Title', 2010, ARRAY['drama'], 'known', 'Plot')`)
+  const shutdown = new AbortController()
+  let calls = 0
+  let aborted = false
+  await assert.rejects(processMovieSynopsis(runtime, config, shutdown.signal, async (_url, options) => {
+    calls++
+    const { rows: [locked] } = await owner.query(`SELECT pid, xact_start FROM pg_stat_activity
+      JOIN pg_locks USING (pid) WHERE locktype = 'advisory' AND classid = 18891 AND objid = 7 AND granted`)
+    assert.equal(locked.xact_start, null)
+    await owner.query('SELECT pg_terminate_backend($1)', [locked.pid])
+    const signal = options!.signal!
+    try { await delay(3000, undefined, { signal }) } finally { aborted = signal.aborted }
+    return providerReply(draft)
+  }), /terminat|connection/i)
+  assert(aborted)
+  assert.equal(calls, 1)
+  assert(!shutdown.signal.aborted)
+  assert.equal((await owner.query('SELECT synopsis_attempts FROM film_app.movie_catalog')).rows[0].synopsis_attempts, 0)
+  const next = await processMovieSynopsis(runtime, config, shutdown.signal, async () => providerReply('SKIP'))
+  assert.equal(next.kind, 'worked')
+  assert.equal(runtime.totalCount, runtime.idleCount)
 })
 
 test('shutdown during verification leaves the title available without publishing or consuming an attempt', async () => {

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, beforeEach, test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
+import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import type { INestApplication } from '@nestjs/common'
 import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
@@ -91,6 +92,185 @@ async function requestMetadata(ids: readonly string[] = ['arrival', 'inception',
   assert.equal(response.status, 200)
   return response.json()
 }
+
+test('metadata worker retries failed prefills every ten seconds despite repeated wakes', async context => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  const stop = Promise.withResolvers<void>()
+  let attempts = 0
+  const pool = { query: async () => {
+    // Bound a regression that would otherwise retry forever without yielding.
+    if (++attempts >= 6) return stop.promise
+    throw new Error('prefill unavailable')
+  } } as unknown as Pool
+  const store = new MovieMetadataStore(pool, apiKey, async () => assert.fail(), true)
+  store.onModuleInit()
+  try {
+    await setImmediate()
+    assert.equal(attempts, 1)
+    for (const expected of [1, 2]) {
+      context.mock.timers.tick(5000)
+      for (let i = 0; i < 100; i++) store.wake()
+      await setImmediate()
+      context.mock.timers.tick(4999)
+      await setImmediate()
+      assert.equal(attempts, expected)
+      context.mock.timers.tick(1)
+      await setImmediate()
+      assert.equal(attempts, expected + 1)
+    }
+  } finally {
+    const done = store.onModuleDestroy()
+    stop.resolve()
+    await done
+  }
+  store.wake()
+  context.mock.timers.tick(60_000)
+  await setImmediate()
+  assert.equal(attempts, 3)
+})
+
+test('metadata worker coalesces wakes during a failed claim and drains the queue after recovery', async context => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  const failed = Promise.withResolvers<never>()
+  let claims = 0
+  const pool = { connect: () => ++claims === 1 ? failed.promise : runtime.connect() } as unknown as Pool
+  const requests: string[] = []
+  const store = new MovieMetadataStore(pool, apiKey, async input => {
+    const imdb = new URL(String(input)).searchParams.get('imdb')!
+    requests.push(imdb)
+    return Response.json({ ids: { imdb }, type: 'movie' })
+  })
+  await store.enqueue(runtime, ['arrival'])
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  store.onModuleInit()
+  try {
+    for (let i = 0; i < 100; i++) store.wake()
+    failed.reject(new Error('checkout failed'))
+    await setImmediate()
+    context.mock.timers.tick(9999)
+    store.wake()
+    await setImmediate()
+    assert.equal(claims, 1)
+    assert.equal(requests.length, 0)
+    context.mock.timers.tick(1)
+    context.mock.timers.reset()
+    await eventually(async () => (await owner.query('SELECT 1 FROM film_app.movie_metadata_jobs')).rowCount === 0)
+    assert.deepEqual(requests, ['tt2543164'])
+  } finally {
+    await store.onModuleDestroy()
+  }
+})
+
+test('metadata worker coalesces wakes during an empty claim and can interrupt normal idle waits', async context => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  context.mock.timers.enable({ apis: ['setTimeout'] })
+  const ready = Promise.withResolvers<void>()
+  let checks = 0
+  const client = Object.assign(new EventEmitter(), { query: async () => ({ rows: [] }), release() {} })
+  const pool = {
+    query: async () => {},
+    connect: async () => {
+      if (++checks === 1) await ready.promise
+      return client
+    },
+  } as unknown as Pool
+  const store = new MovieMetadataStore(pool, apiKey, async () => assert.fail(), true)
+  store.onModuleInit()
+  try {
+    await setImmediate()
+    for (let i = 0; i < 100; i++) store.wake()
+    assert.equal(checks, 1)
+    ready.resolve()
+    await setImmediate()
+    assert.equal(checks, 2)
+    context.mock.timers.tick(1000)
+    store.wake()
+    await setImmediate()
+    assert.equal(checks, 3)
+    context.mock.timers.tick(29_999)
+    await setImmediate()
+    assert.equal(checks, 3)
+    context.mock.timers.tick(1)
+    await setImmediate()
+    assert.equal(checks, 4)
+  } finally {
+    ready.resolve()
+    await store.onModuleDestroy()
+  }
+})
+
+test('metadata worker processes new jobs during a lookup without starting a parallel lookup', async () => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  const finish = Promise.withResolvers<void>()
+  const requests: string[] = []
+  const store = new MovieMetadataStore(runtime, apiKey, async input => {
+    const imdb = new URL(String(input)).searchParams.get('imdb')!
+    requests.push(imdb)
+    await finish.promise
+    return Response.json({ ids: { imdb }, type: 'movie' })
+  })
+  await store.enqueue(runtime, ['arrival'])
+  store.onModuleInit()
+  try {
+    await eventually(async () => requests.length === 1)
+    await store.enqueue(runtime, ['inception'])
+    for (let i = 0; i < 100; i++) store.wake()
+    await setImmediate()
+    assert.deepEqual(requests, ['tt2543164'])
+    finish.resolve()
+    await eventually(async () => (await owner.query('SELECT 1 FROM film_app.movie_metadata_jobs')).rowCount === 0)
+    assert.deepEqual(requests, ['tt2543164', 'tt1375666'])
+  } finally {
+    finish.resolve()
+    await store.onModuleDestroy()
+  }
+})
+
+test('metadata worker shutdown aborts HTTP and waits for the active lookup without starting another', async () => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  const finish = Promise.withResolvers<void>()
+  let signal: AbortSignal | undefined
+  let requests = 0
+  const store = new MovieMetadataStore(runtime, apiKey, async (_url, options) => {
+    requests++
+    signal = options!.signal!
+    await finish.promise
+    return new Response(null, { status: 503 })
+  })
+  await store.enqueue(runtime, ['arrival', 'inception'])
+  store.onModuleInit()
+  try {
+    await eventually(async () => Boolean(signal))
+    store.wake()
+    let stopped = false
+    const done = store.onModuleDestroy().then(() => { stopped = true })
+    await setImmediate()
+    assert(signal?.aborted)
+    assert.equal(stopped, false)
+    finish.resolve()
+    await done
+    store.wake()
+    await setImmediate()
+    assert.equal(requests, 1)
+    assert.equal((await owner.query('SELECT 1 FROM film_app.movie_metadata_jobs WHERE attempts > 0')).rowCount, 0)
+  } finally {
+    finish.resolve()
+    await store.onModuleDestroy()
+  }
+})
+
+test('metadata worker stays inactive without a ReelDB key', async () => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  let operations = 0
+  const count = async () => { operations++; throw new Error('unexpected operation') }
+  const pool = { query: count, connect: count } as unknown as Pool
+  const store = new MovieMetadataStore(pool, undefined, count, true)
+  store.onModuleInit()
+  store.wake()
+  await store.onModuleDestroy()
+  assert.equal(operations, 0)
+})
 
 test('prefills the catalog while prioritizing round titles and collecting synopsis sources', async () => {
   const { MovieMetadataStore } = await import('../src/movie-metadata.js')

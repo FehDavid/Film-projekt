@@ -81,7 +81,7 @@ async function meter(pool: Pool) {
 
 type Request = <T = RoomSnapshot>(name: string, path: string, method: string, body?: object, token?: string) => Promise<T>
 
-async function withApp(pool: Pool, results: Results, task: (request: Request) => Promise<void>, serial = true) {
+async function withApp(pool: Pool, results: Results, task: (request: Request, origin: string) => Promise<void>, serial = true) {
   const app = await createApp({ pool, publicOrigin: 'http://127.0.0.1', production: false })
   try {
     const db = serial ? await meter(pool) : null
@@ -123,7 +123,7 @@ async function withApp(pool: Pool, results: Results, task: (request: Request) =>
       ;(results[name] ??= []).push(row)
       return value
     }
-    await task(request)
+    await task(request, origin)
     db?.stop()
   } finally {
     await app.close()
@@ -140,7 +140,7 @@ async function solo(request: Request, i: number, name = 'solo', retry = true) {
 
 type Ticket = { token: string; room: RoomSnapshot }
 
-async function group(request: Request, i: number, players = 2) {
+async function prepareGroup(request: Request, players: number, choose: typeof preference) {
   const host = await request<Ticket>('create', '/rooms', 'POST')
   const path = '/rooms/' + host.room.code
   const tokens = [host.token]
@@ -153,12 +153,17 @@ async function group(request: Request, i: number, players = 2) {
   const { roundId } = await request('start', path + '/start', 'POST', { revision }, host.token)
   assert(roundId)
   for (let member = 0; member < players - 1; member++) {
-    await request('preference', path + '/preferences', 'PUT', { roundId, ...preference(i + member) }, tokens[member])
+    await request('preference', path + '/preferences', 'PUT', { roundId, ...choose(member) }, tokens[member])
   }
   const { round } = await request('lastPreference', path + '/preferences', 'PUT',
-    { roundId, ...preference(i + players - 1) }, tokens.at(-1))
+    { roundId, ...choose(players - 1) }, tokens.at(-1))
   assert(round && round.movies.length === 10)
   assert.equal(new Set(round.movies.map(m => m.id)).size, 10)
+  return { host, path, tokens, roundId, round }
+}
+
+async function group(request: Request, i: number, players = 2) {
+  const { host, path, tokens, roundId, round } = await prepareGroup(request, players, member => preference(i + member))
   const snapshot = await request('snapshot', path, 'GET', undefined, host.token)
   assert.deepEqual(snapshot.round?.movies, round.movies)
   for (const token of tokens) {
@@ -275,7 +280,21 @@ async function benchmarkUi() {
 }
 
 Logger.overrideLogger(['error'])
-if (process.argv.includes('--ui-ux')) {
+if (process.argv.includes('--live')) {
+  const { measureLiveRound } = await import('./live-round.js')
+  const { pool, close } = await createCatalogFixture('after')
+  try {
+    for (const players of [2, 5, 10]) {
+      await withApp(pool, {}, async (request, origin) => {
+        const { host, tokens, roundId } = await prepareGroup(request, players, () => ({ genres: ['drama'], familiarity: 'any' }))
+        const counts = await measureLiveRound(pool, origin, host.room.code, roundId, tokens)
+        console.log({ players, ...counts })
+      }, false)
+    }
+  } finally {
+    await close()
+  }
+} else if (process.argv.includes('--ui-ux')) {
   const output = await benchmarkUi()
   await writeFile('outputs/catalog-5000/benchmark-ui-ux.json', JSON.stringify(output, null, 2) + '\n', 'utf8')
 } else {

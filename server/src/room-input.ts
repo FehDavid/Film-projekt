@@ -1,6 +1,6 @@
 import { HttpException, HttpStatus } from '@nestjs/common'
 import { createHash } from 'node:crypto'
-import type { RoomErrorCode, StartRoomRequest } from '../../shared/rooms.js'
+import { roomCodePattern, type RoomErrorCode, type StartRoomRequest } from '../../shared/rooms.js'
 import { genres } from '../../src/catalog.js'
 import type { Genre, Preference } from '../../src/catalog.js'
 import type { Vote } from '../../src/results.js'
@@ -47,7 +47,7 @@ export function bearerHash(authorization: string | undefined): string {
 }
 
 export function roomCode(code: unknown): string {
-  if (typeof code !== 'string' || !code || code.length > 64 || /[^a-z0-9_-]/i.test(code)) {
+  if (typeof code !== 'string' || !roomCodePattern.test(code)) {
     throw new RoomError('ROOM_NOT_FOUND')
   }
   return code

@@ -12,7 +12,9 @@ import EmbeddedPostgres from 'embedded-postgres'
 import { Client, Pool } from 'pg'
 import { io } from 'socket.io-client'
 import type { RoomErrorCode, RoomSnapshot } from '../../shared/rooms.js'
+import { forgetRoomToken, joinRoom, joinRoomByCode, leaveRoom, loadRoomInvite, readRoomToken } from '../../src/room-api.js'
 import { isRoomSnapshot } from '../../src/room-snapshot.js'
+import { measureLiveRound } from './live-round.js'
 import { stopTestPostgres } from './stop-test-postgres.js'
 
 const publicOrigin = 'http://127.0.0.1:5173'
@@ -758,16 +760,19 @@ test('persists an ordered vote once under concurrent retries and returns the fir
   const [first, second, third] = movies
   const guestBefore = await room('GET', path, guest.token)
   const hostSocket = connect(code, host)
+  const secondTab = connect(code, host)
   try {
-    await connected(hostSocket)
-    const [notification, retries] = await Promise.all([
+    await Promise.all([connected(hostSocket), connected(secondTab)])
+    const [notification, otherTabNotification, retries] = await Promise.all([
       change(hostSocket),
+      change(secondTab),
       Promise.all([
         room('PUT', votePath(first.id), host, { vote: 'seen', roundId }),
         room('PUT', votePath(first.id), host, { vote: 'seen', roundId }),
       ]),
     ])
     assert.strictEqual(notification.revision, revision + 1)
+    assert.deepEqual(otherTabNotification, { revision: revision + 1 })
     for (const snapshot of retries) {
       assert.strictEqual(snapshot.revision, revision + 1)
       assert.deepEqual(snapshot.round?.voting, { nextMovieId: second.id, completed: 0, total: 2 })
@@ -790,6 +795,7 @@ test('persists an ordered vote once under concurrent retries and returns the fir
     assert.equal(stored.rows[0].total, 2)
   } finally {
     hostSocket.disconnect()
+    secondTab.disconnect()
   }
 })
 
@@ -1080,6 +1086,111 @@ test('reconnects automatically to the same room after a graceful server restart'
   }
 })
 
+test('code lookup validates saved IDs and only echoes an exact match without admitting a guest', async () => {
+  const host = newToken()
+  const { code, joinCode, revision } = await room('POST', '', host)
+  const lookup = (knownRoomCodes: unknown, key = newToken()) => fetch(`${baseUrl}/api/rooms/join-by-code`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify({ joinCode, nickname: 'Guest', knownRoomCodes }),
+  })
+  for (const invalid of [null, code, [1], [''], ['bad/id'], ['a'.repeat(65)], Array(65).fill(code)]) {
+    const response = await lookup(invalid)
+    assert.equal(response.status, 400)
+    assert.deepEqual(await response.json(), { code: 'INVALID_INPUT' })
+  }
+  assert.equal((await lookup([code], 'invalid')).status, 400)
+  const response = await lookup([...Array.from({ length: 63 }, (_, i) => `room-${i}`), code])
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { resumeCode: code })
+  const unchanged = await room('GET', `/${code}`, host)
+  assert.equal(unchanged.revision, revision)
+  assert.equal(unchanged.participants.length, 0)
+  const guest = await room('POST', '/join-by-code', newToken(), { joinCode, nickname: 'Guest', knownRoomCodes: ['other'] })
+  assert.equal(guest.viewer?.role, 'guest')
+  assert.equal(guest.joinCode, undefined)
+  const admin = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
+  await admin.connect()
+  try {
+    await admin.query("UPDATE film_app.rooms SET expires_at = now() - interval '1 second' WHERE code = $1", [code])
+  } finally { await admin.end() }
+  const expired = await lookup([code])
+  assert.equal(expired.status, 404)
+  assert.deepEqual(await expired.json(), { code: 'ROOM_NOT_FOUND' })
+})
+
+test('link and code share one guest and allow fresh joins after leaving and removal', async context => {
+  const original = globalThis.fetch
+  context.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => original(new URL(url, baseUrl), options))
+  const host = newToken()
+  const { code, joinCode } = await room('POST', '', host)
+  const first = await joinRoom(code, 'Anna')
+  const token = readRoomToken(code)!
+  const resumed = await joinRoomByCode(joinCode!, 'Other')
+  assert.equal(resumed.participants.length, 1)
+  assert.deepEqual(resumed, first)
+  assert.equal(readRoomToken(code), token)
+  await leaveRoom(code, token)
+  forgetRoomToken(code)
+  const second = await joinRoomByCode(joinCode!, 'Bela')
+  assert.notEqual(second.viewer?.id, first.viewer?.id)
+  const secondToken = readRoomToken(code)
+  assert.deepEqual(await loadRoomInvite(code), second)
+  assert.deepEqual(await joinRoom(code, 'Other'), second)
+  assert.equal(readRoomToken(code), secondToken)
+  await room('DELETE', `/${code}/participants/${second.viewer!.id}`, host, { revision: second.revision })
+  const third = await joinRoomByCode(joinCode!, 'Clara')
+  assert.notEqual(third.viewer?.id, second.viewer?.id)
+  assert.equal(third.participants.length, 1)
+  assert.equal(third.viewer?.nickname, 'Clara')
+})
+
+test('a lost code join response can be recovered once and resumed via the guest link', async context => {
+  const host = newToken()
+  const { code, joinCode } = await room('POST', '', host)
+  const original = globalThis.fetch
+  let drop = true
+  context.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const response = await original(new URL(url, baseUrl), options)
+    if (drop && url.endsWith('/join-by-code') && response.ok) {
+      drop = false
+      await response.arrayBuffer()
+      throw new Error('Lost the response after commit')
+    }
+    return response
+  })
+  await assert.rejects(joinRoomByCode(joinCode!, 'Anna'), { code: 'SERVICE_UNAVAILABLE' })
+  assert.equal(readRoomToken(code), null)
+  const retried = await joinRoomByCode(joinCode!, 'Other')
+  assert.equal(retried.participants.length, 1)
+  assert.equal(retried.viewer?.nickname, 'Anna')
+  assert.deepEqual(await loadRoomInvite(code), retried)
+})
+
+test('returning guests can resume through both invite routes in full and started rooms', async context => {
+  const original = globalThis.fetch
+  context.mock.method(globalThis, 'fetch', (url: string, options: RequestInit) => original(new URL(url, baseUrl), options))
+  const host = newToken()
+  const { code, joinCode } = await room('POST', '', host)
+  const path = `/${code}`
+  await room('PATCH', `${path}/me`, host, { nickname: 'Host' })
+  const first = await joinRoom(code, 'Anna')
+  const token = readRoomToken(code)
+  for (let i = 0; i < 8; i++) await room('POST', `${path}/join`, newToken(), { nickname: `Guest ${i}` })
+  for (const stage of ['lobby', 'genres']) {
+    const before = await room('GET', path, host)
+    assert.equal(before.stage, stage)
+    for (const current of [await joinRoomByCode(joinCode!, 'Other'), await joinRoom(code, 'Other')]) {
+      assert.equal(current.participants.length, 10)
+      assert.equal(current.revision, before.revision)
+      assert.deepEqual(current.viewer, first.viewer)
+      assert.equal(current.joinCode, undefined)
+      assert.equal(readRoomToken(code), token)
+    }
+    if (stage === 'lobby') await room('POST', `${path}/start`, host)
+  }
+})
+
 test('ten players on one network can finish a round across polling, WebSocket and reconnect', { timeout: 15_000 }, async () => {
   const { host, guests, path, roundId } = await prepareRound(9)
   const members = [host, ...guests.map(({ token }) => token)]
@@ -1108,6 +1219,17 @@ test('ten players on one network can finish a round across polling, WebSocket an
   } finally {
     for (const socket of sockets) socket.disconnect()
   }
+})
+
+test('ten live subscriptions need at most 90 extra reads for 100 sequential votes', { timeout: 30_000 }, async context => {
+  const { host, guests, path, roundId } = await prepareRound(9)
+  const members = [host, ...guests.map(({ token }) => token)]
+  for (const member of members) await room('PUT', `${path}/preferences`, member, { ...hostPreference, roundId })
+  const tokens = members.map(member => issuedTokens.get(member)!)
+  const counts = await measureLiveRound(pool!, baseUrl, path.slice(1), roundId, tokens)
+  context.diagnostic(JSON.stringify(counts))
+  assert.equal(counts.votes, 100)
+  assert(counts.extra <= 90)
 })
 
 test('group rounds skip incomplete cards and retain the frozen selection after repair', async () => {

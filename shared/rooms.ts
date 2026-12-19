@@ -2,6 +2,9 @@ import type { Movie, Preference } from '../src/catalog.js'
 import type { RoundResult } from '../src/results.js'
 import type { MovieMetadataById } from './movie-metadata.js'
 
+export const knownRoomCodeLimit = 64
+export const roomCodePattern = /^[a-zA-Z0-9_-]{1,64}$/
+
 export type RoomStage = 'lobby' | 'genres' | 'movies' | 'closed'
 export type RoomRole = 'host' | 'guest'
 

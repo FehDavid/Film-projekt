@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
+import { withTransaction } from './database-transaction.js'
 import { catalogOverrides } from '../../shared/catalog-editorial.js'
 import { catalogTarget, isSelectableCatalogMovie, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
 import { catalogCoverage, type CatalogImportMovie } from './movie-catalog-import.js'
@@ -122,9 +123,7 @@ export async function applyMovieCatalog(
     validateCatalogAddition(before, movies, addCount)
   }
 
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  return withTransaction(pool, async client => {
     // The metadata worker locks a job before updating its catalog row.
     await client.query('LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE')
     await client.query('LOCK TABLE film_app.movie_catalog IN SHARE ROW EXCLUSIVE MODE')
@@ -158,12 +157,6 @@ export async function applyMovieCatalog(
       UPDATE film_app.movie_catalog SET catalog_active = false
       WHERE catalog_active AND NOT (imdb_id = ANY($1::text[]))
     `, [movies.map(movie => movie.imdbId)])).rowCount : 0
-    await client.query('COMMIT')
     return { updated, deactivated }
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  })
 }

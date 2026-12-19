@@ -1,4 +1,5 @@
-import type { Pool, PoolClient } from 'pg'
+import type { Pool } from 'pg'
+import { withTransaction } from './database-transaction.js'
 import { isRecord } from '../../src/movie-data.js'
 import type { MovieMetadata } from '../../shared/movie-metadata.js'
 import {
@@ -61,23 +62,8 @@ const readTargets = async (db: Pick<Pool, 'query'>, ids: readonly string[]) => {
   return new Map(rows.map(row => [row.imdbId, row]))
 }
 
-async function inTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>): Promise<T> {
-  const db = await pool.connect()
-  try {
-    await db.query('BEGIN')
-    const result = await work(db)
-    await db.query('COMMIT')
-    return result
-  } catch (error) {
-    await db.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    db.release()
-  }
-}
-
 export function reserveMetadataLookup(pool: Pool) {
-  return inTransaction(pool, async db => {
+  return withTransaction(pool, async db => {
     await db.query('SELECT 1 FROM film_app.reeldb_request_gate WHERE singleton FOR UPDATE')
     return reserveReelDbRequest(db)
   })
@@ -167,7 +153,7 @@ export async function applyMissingMovieMetadata(
     await saveBackup([])
     return { written: 0 }
   }
-  return inTransaction(pool, async db => {
+  return withTransaction(pool, async db => {
     // Keep the catalog import/worker lock order. Protect the previous metadata until the backup is written.
     await db.query("SET LOCAL lock_timeout = '10s'")
     await db.query('LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE')

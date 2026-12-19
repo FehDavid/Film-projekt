@@ -1,7 +1,8 @@
 import { Body, ValidationPipe, type ArgumentMetadata, type Type as NestType } from '@nestjs/common'
 import { Type } from 'class-transformer'
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsString, Max, Min,
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsObject, IsOptional, IsString, Matches, Max, Min,
   ValidateIf, ValidateNested } from 'class-validator'
+import { knownRoomCodeLimit, roomCodePattern } from '../../shared/rooms.js'
 import type { Vote } from '../../src/results.js'
 import { recentMovieLimit } from '../../src/movie-types.js'
 import { RoomError } from './room-input.js'
@@ -29,6 +30,12 @@ export class NicknameBody {
 export class JoinByCodeBody extends NicknameBody {
   @IsString()
   joinCode!: string
+
+  @ValidateIf((_body, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(knownRoomCodeLimit)
+  @Matches(roomCodePattern, { each: true })
+  knownRoomCodes?: string[]
 }
 
 export class StartRoomBody {

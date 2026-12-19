@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import type { RoomSnapshot } from '../../shared/rooms.js'
 import { requestSoloRound } from '../../src/movie-api.js'
 import type { Movie, Preference } from '../../src/movie-types.js'
-import { closeRoom, createRoom, deleteRoom, getRoom, joinRoom, joinRoomByCode, leaveRoom, pingRoomPresence, readRoomToken, RoomError } from '../../src/room-api.js'
+import { closeRoom, createRoom, deleteRoom, forgetRoomToken, getRoom, joinRoom, joinRoomByCode,
+  leaveRoom, loadRoomInvite, pingRoomPresence, readRoomToken, RoomError } from '../../src/room-api.js'
 
 const host = { id: 'a4a7c3d5-5690-4d46-bc81-43545201c316', nickname: 'Host', role: 'host' } as const
 const lobby: RoomSnapshot = {
@@ -14,6 +15,24 @@ const lobby: RoomSnapshot = {
 function serviceUnavailable(error: unknown) {
   return error instanceof RoomError && error.code === 'SERVICE_UNAVAILABLE'
 }
+
+test('a snapshot 429 blocks direct reads until the deadline but leaves presence independent', async context => {
+  context.mock.timers.enable({ apis: ['Date'] })
+  const fetch = context.mock.method(globalThis, 'fetch', async () => Response.json(lobby))
+  fetch.mock.mockImplementationOnce(async () => new Response(null, {
+    status: 429, headers: { 'Retry-After': new Date(60_000).toUTCString() },
+  }))
+  const limited = (error: unknown) => error instanceof RoomError && error.code === 'RATE_LIMITED' && error.retryAt === 60_000
+  await assert.rejects(getRoom(lobby.code, null), limited)
+  context.mock.timers.tick(59_999)
+  await assert.rejects(getRoom(lobby.code, null), limited)
+  assert.equal(fetch.mock.callCount(), 1)
+  fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 204 }))
+  await pingRoomPresence(lobby.code, 'a'.repeat(64))
+  context.mock.timers.tick(1)
+  assert.deepEqual(await getRoom(lobby.code, null), lobby)
+  assert.equal(fetch.mock.callCount(), 3)
+})
 
 test('rejects a successful response missing the participant list', async (context) => {
   const { participants: _participants, ...incomplete } = lobby
@@ -116,6 +135,7 @@ test('maps an unknown API error code to a recoverable error', async (context) =>
 test('retries room creation with the same idempotency key and stores the issued token', async (context) => {
   const token = 'a'.repeat(64)
   const { code } = lobby
+  context.after(() => forgetRoomToken(code))
   const fetch = context.mock.method(globalThis, 'fetch', async (_path: string, _options: RequestInit) =>
     Response.json({ room: lobby, token }))
   fetch.mock.mockImplementationOnce(async () => { throw Error('The response was lost') })
@@ -133,6 +153,7 @@ test('retries room creation with the same idempotency key and stores the issued 
 
 test('stores a separate server-issued guest token and rejects a wrong-room response', async (context) => {
   const code = 'guest-test-room'
+  context.after(() => forgetRoomToken(code))
   const room = { ...lobby, code, inviteUrl: `http://127.0.0.1:5173/?room=${code}` }
   const token = 'b'.repeat(64)
   const fetch = context.mock.method(globalThis, 'fetch', async (_path: string, _options: RequestInit) =>
@@ -168,6 +189,141 @@ test('code joins retry with the same key and resume using the canonical room and
   assert.deepEqual(await joinRoomByCode('ABCD', 'Anna'), room)
   assert.equal(calls[2].path, `/api/rooms/${code}`)
   assert.equal(calls[2].headers.get('Authorization'), `Bearer ${token}`)
+})
+
+test('a host can return by short code without a second admission or a name change', async context => {
+  const room = { ...lobby, joinCode: 'HOST' }
+  const token = '1'.repeat(64)
+  const fetch = context.mock.method(globalThis, 'fetch', async (_path: string, _options: RequestInit) => Response.json(room))
+  fetch.mock.mockImplementationOnce(async () => Response.json({ room, token }))
+  await createRoom()
+  assert.deepEqual(await joinRoomByCode('host', 'Other'), room)
+  assert.equal(fetch.mock.calls[1].arguments[1]?.method, 'GET')
+  assert.equal(readRoomToken(room.code), token)
+})
+
+test('a lost resume response or transient read failure keeps the original token and retry key', async context => {
+  const code = 'link-only-room', token = 'd'.repeat(64)
+  const room = { ...lobby, code, inviteUrl: `http://127.0.0.1:5173/?room=${code}` }
+  const posts: RequestInit[] = []
+  const reads: RequestInit[] = []
+  context.mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
+    if (path.endsWith('/join')) return Response.json({ room, token })
+    if (path.endsWith('/join-by-code')) {
+      posts.push(options)
+      if (posts.length === 1) throw new Error('interrupted')
+      return Response.json({ resumeCode: code })
+    }
+    reads.push(options)
+    if (reads.length === 1) throw new Error('offline')
+    if (reads.length === 2) return Response.json({ code: 'SERVICE_UNAVAILABLE' }, { status: 503 })
+    if (reads.length === 3) return new Response(null, { status: 429 })
+    return Response.json(room)
+  })
+  await joinRoom(code, 'Anna')
+  for (const error of ['SERVICE_UNAVAILABLE', 'SERVICE_UNAVAILABLE', 'SERVICE_UNAVAILABLE', 'RATE_LIMITED']) {
+    await assert.rejects(joinRoomByCode('LINK', 'Other'), { code: error })
+    assert.equal(readRoomToken(code), token)
+  }
+  assert.deepEqual(await joinRoomByCode('LINK', 'Other'), room)
+  assert.deepEqual(await joinRoomByCode('LINK', 'Other'), room)
+  assert.equal(posts.length, 5)
+  assert.equal(new Set(posts.map(post => new Headers(post.headers).get('Idempotency-Key'))).size, 1)
+  for (const post of posts) {
+    assert.equal(new Headers(post.headers).has('Authorization'), false)
+    assert(JSON.parse(String(post.body)).knownRoomCodes.includes(code))
+    assert(!String(post.body).includes(token))
+  }
+  assert.equal(reads.length, 5)
+  assert(reads.every(read => new Headers(read.headers).get('Authorization') === `Bearer ${token}`))
+})
+
+test('only resumes a submitted room ID and retries a revoked membership once without its stale ID', async context => {
+  const code = 'revoked-room', token = 'e'.repeat(64)
+  const room = { ...lobby, code, inviteUrl: `http://127.0.0.1:5173/?room=${code}` }
+  const fetch = context.mock.method(globalThis, 'fetch', async (_path: string, _options: RequestInit) =>
+    Response.json({ room, token: 'f'.repeat(64) }))
+  fetch.mock.mockImplementationOnce(async () => Response.json({ room, token }))
+  await joinRoom(code, 'Anna')
+  fetch.mock.mockImplementationOnce(async () => Response.json({ resumeCode: 'never-submitted' }))
+  await assert.rejects(joinRoomByCode('TEST', 'Anna'), serviceUnavailable)
+  assert.equal(fetch.mock.callCount(), 2)
+  assert.equal(readRoomToken(code), token)
+  fetch.mock.mockImplementationOnce(async () => Response.json({ resumeCode: code }), 2)
+  fetch.mock.mockImplementationOnce(async () => Response.json({ code: 'AUTH_REQUIRED' }, { status: 401 }), 3)
+  assert.deepEqual(await joinRoomByCode('TEST', 'Anna'), room)
+  assert.equal(fetch.mock.callCount(), 5)
+  const retry = JSON.parse(String(fetch.mock.calls[4].arguments[1]?.body))
+  assert(!retry.knownRoomCodes?.includes(code))
+  assert.equal(readRoomToken(code), 'f'.repeat(64))
+})
+
+test('includes at most 64 saved room IDs and prioritizes recently restored legacy sessions', async context => {
+  const token = '9'.repeat(64)
+  const entries = new Map(Array.from({ length: 70 }, (_, i) => [`ma-nalam-film:room:legacy-${i}`, token]))
+  entries.set('ma-nalam-film:room:invalid/id', token)
+  entries.set('ma-nalam-film:room:invalid-token', 'bad')
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    get length() { return entries.size },
+    key: (index: number) => [...entries.keys()][index],
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  } })
+  context.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  })
+  const code = 'legacy-69'
+  const room = { ...lobby, code, inviteUrl: `http://127.0.0.1:5173/?room=${code}` }
+  const fetch = context.mock.method(globalThis, 'fetch', async (_path: string, options: RequestInit) =>
+    Response.json(options.method === 'GET' ? room : { resumeCode: code }))
+  assert.deepEqual(await loadRoomInvite(code), room)
+  assert.deepEqual(await joinRoomByCode('SAVE', 'Anna'), room)
+  const { knownRoomCodes } = JSON.parse(String(fetch.mock.calls[1].arguments[1]?.body))
+  assert.equal(knownRoomCodes.length, 64)
+  assert.equal(new Set(knownRoomCodes).size, 64)
+  assert.equal(knownRoomCodes[0], code)
+  assert(!knownRoomCodes.includes('invalid/id') && !knownRoomCodes.includes('invalid-token'))
+  assert.equal(readRoomToken('legacy-68'), token)
+})
+
+test('keeps a link session in memory if browser storage becomes unavailable', async context => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const entries = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  } })
+  context.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  })
+  const code = 'memory-only', token = '8'.repeat(64)
+  const room = { ...lobby, code, inviteUrl: `http://127.0.0.1:5173/?room=${code}` }
+  context.mock.method(globalThis, 'fetch', async (path: string) => {
+    if (path.endsWith('/join')) return Response.json({ room, token })
+    if (path.endsWith('/join-by-code')) return Response.json({ resumeCode: code })
+    return Response.json(room)
+  })
+  await joinRoom(code, 'Anna')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw new Error('blocked') } })
+  assert.equal(readRoomToken(code), token)
+  assert.deepEqual(await joinRoomByCode('KEEP', 'Anna'), room)
+})
+
+test('a deleted cached room is forgotten before looking up a reused short code', async context => {
+  const code = 'deleted-room', token = '7'.repeat(64)
+  const room = { ...lobby, code, inviteUrl: `http://127.0.0.1:5173/?room=${code}` }
+  const fetch = context.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'ROOM_NOT_FOUND' }, { status: 404 }))
+  fetch.mock.mockImplementationOnce(async () => Response.json({ room, token }))
+  await joinRoomByCode('GONE', 'Anna')
+  await assert.rejects(joinRoomByCode('GONE', 'Anna'), { code: 'ROOM_NOT_FOUND' })
+  assert.equal(readRoomToken(code), null)
+  assert.equal(fetch.mock.callCount(), 3)
+  assert.equal(fetch.mock.calls[2].arguments[0], '/api/rooms/join-by-code')
 })
 
 test('uses a fresh join key when a previous attempt already lost room membership', async (context) => {

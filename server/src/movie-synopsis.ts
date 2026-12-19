@@ -1,7 +1,8 @@
 import { Logger } from '@nestjs/common'
 import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
+import { withDatabaseClient } from './database-transaction.js'
 import { getGeminiQuotaWait, recordGeminiSynopsisRequest, type GeminiSynopsisQuota } from './gemini-synopsis-quota.js'
 
 interface SynopsisCandidate {
@@ -204,83 +205,103 @@ export async function processMovieSynopsis(
   pool: Pool, config: SynopsisConfig, shutdown: AbortSignal, fetcher: typeof fetch = fetch,
 ): Promise<SynopsisStep> {
   if (shutdown.aborted) return { kind: 'idle' }
-  const db = await pool.connect()
-  let lockHeld = false
-  let discardConnection = false
-  try {
-    // Serialize requests and the shared provider cooldown without a transaction across HTTP.
+  return withDatabaseClient<SynopsisStep>(pool, async (db, { signal, discard }) => {
+    // Keep the session lock across provider calls, without holding a transaction.
     const { rows: [lock] } = await db.query<{ acquired: boolean }>(
-      'SELECT pg_try_advisory_lock(18891, 7) AS acquired')
-    lockHeld = lock.acquired
-    if (!lockHeld || shutdown.aborted) return { kind: 'idle' }
-    const { rows: [gate] } = await db.query<{ wait_ms: number }>(`SELECT CASE WHEN cooldown_until > now()
-        THEN ceil(extract(epoch FROM (cooldown_until - now())) * 1000) ELSE 0 END::float8 AS wait_ms
-      FROM film_app.movie_synopsis_provider_gate WHERE singleton`)
-    if (gate.wait_ms > 0) return { kind: 'idle', waitMs: gate.wait_ms }
+      'SELECT pg_try_advisory_lock(18891, 7) AS acquired').catch(error => {
+      discard()
+      throw error
+    })
+    if (!lock.acquired) return { kind: 'idle' }
 
-    const quota = config.provider === 'gemini' ? config.quota : undefined
-    const { rows: candidates } = await db.query<SynopsisCandidate & { id: string; synopsis_attempts: number }>(`
-      SELECT id, imdb_id, title, year, synopsis_source, synopsis_attempts FROM film_app.movie_catalog
-      WHERE catalog_active AND nullif(btrim(synopsis), '') IS NULL AND synopsis_source IS NOT NULL AND synopsis_issue IS NULL
-        AND synopsis_attempts < $1 AND (synopsis_next_attempt_at IS NULL OR synopsis_next_attempt_at <= now())
-        AND (NOT $3::boolean OR synopsis_recovery_pilot)
-      ORDER BY synopsis_next_attempt_at NULLS FIRST, id LIMIT $2`, [maxAttempts, quota ? geminiBatchSize : 1, config.pilotOnly ?? false])
-    const [first] = candidates
-    if (!first || shutdown.aborted) return { kind: 'idle' }
-    if (quota) {
-      const waitMs = await getGeminiQuotaWait(db, quota, 2)
-      if (waitMs > 0) return { kind: 'idle', waitMs }
-    }
-    const beforeRequest = quota ? async () => {
-      try {
-        let waitMs = await getGeminiQuotaWait(db, quota)
-        while (waitMs > 0) {
-          await delay(waitMs, undefined, { signal: shutdown })
-          waitMs = await getGeminiQuotaWait(db, quota)
-        }
-        shutdown.throwIfAborted()
-        await recordGeminiSynopsisRequest(db)
-      } catch (error) {
-        throw new SynopsisQuotaError(error)
-      }
-    } : undefined
-
-    const movies = first.synopsis_attempts === 0 ? candidates.filter(movie => movie.synopsis_attempts === 0) : [first]
-    let outcomes = new Map<string, string | null>()
+    let completed = false
     try {
-      outcomes = movies.length > 1
-        ? await generateSynopsisBatch(movies, config, shutdown, fetcher, beforeRequest)
-        : new Map([[first.imdb_id, await generateSynopsis(first, config, shutdown, fetcher, beforeRequest)]])
-    } catch (error) {
-      if (shutdown.aborted) return { kind: 'idle' }
-      if (error instanceof SynopsisQuotaError) throw error.cause
-      if (error instanceof SynopsisProviderPause) {
-        await db.query(`UPDATE film_app.movie_synopsis_provider_gate SET cooldown_until = GREATEST(
-          cooldown_until, clock_timestamp() + $1::double precision * interval '1 millisecond') WHERE singleton`,
-        [error.waitMs])
-        return { kind: 'provider-paused', waitMs: error.waitMs }
+      const step = await processLockedSynopsis(db, config, AbortSignal.any([shutdown, signal]), fetcher)
+      completed = true
+      return step
+    } finally {
+      if (!signal.aborted) {
+        try {
+          const { rows: [lock] } = await db.query<{ unlocked: boolean }>(
+            'SELECT pg_advisory_unlock(18891, 7) AS unlocked')
+          if (!lock?.unlocked) throw new Error('Could not unlock the synopsis provider session.')
+        } catch (error) {
+          discard()
+          if (completed) throw error
+        }
       }
     }
+  })
+}
 
-    for (const movie of movies) {
-      if (shutdown.aborted) return { kind: 'idle' }
-      const synopsis = outcomes.get(movie.imdb_id)
-      const attempts = movie.synopsis_attempts + 1
-      const issue = synopsis === null ? 'review-required'
-        : synopsis === undefined && attempts >= maxAttempts ? 'generation-failed' : null
-      const retryMs = synopsis === undefined && !issue ? (attempts === 1 ? 30_000 : 120_000) : null
-      await db.query(`UPDATE film_app.movie_catalog SET synopsis = $5, synopsis_issue = $6,
-        synopsis_attempts = synopsis_attempts + 1,
-        synopsis_next_attempt_at = clock_timestamp() + $7::double precision * interval '1 millisecond'
-        WHERE id = $1 AND imdb_id = $2 AND synopsis_source = $3 AND synopsis_attempts = $4
-          AND catalog_active AND nullif(btrim(synopsis), '') IS NULL AND synopsis_issue IS NULL`,
-      [movie.id, movie.imdb_id, movie.synopsis_source, movie.synopsis_attempts, synopsis ?? null, issue, retryMs])
-    }
-    return { kind: 'worked' }
-  } finally {
-    if (lockHeld) await db.query('SELECT pg_advisory_unlock(18891, 7)').catch(() => { discardConnection = true })
-    db.release(discardConnection)
+async function processLockedSynopsis(
+  db: PoolClient, config: SynopsisConfig, shutdown: AbortSignal, fetcher: typeof fetch,
+): Promise<SynopsisStep> {
+  if (shutdown.aborted) return { kind: 'idle' }
+  const { rows: [gate] } = await db.query<{ wait_ms: number }>(`SELECT CASE WHEN cooldown_until > now()
+      THEN ceil(extract(epoch FROM (cooldown_until - now())) * 1000) ELSE 0 END::float8 AS wait_ms
+    FROM film_app.movie_synopsis_provider_gate WHERE singleton`)
+  if (gate.wait_ms > 0) return { kind: 'idle', waitMs: gate.wait_ms }
+
+  const quota = config.provider === 'gemini' ? config.quota : undefined
+  const { rows: candidates } = await db.query<SynopsisCandidate & { id: string; synopsis_attempts: number }>(`
+    SELECT id, imdb_id, title, year, synopsis_source, synopsis_attempts FROM film_app.movie_catalog
+    WHERE catalog_active AND nullif(btrim(synopsis), '') IS NULL AND synopsis_source IS NOT NULL AND synopsis_issue IS NULL
+      AND synopsis_attempts < $1 AND (synopsis_next_attempt_at IS NULL OR synopsis_next_attempt_at <= now())
+      AND (NOT $3::boolean OR synopsis_recovery_pilot)
+    ORDER BY synopsis_next_attempt_at NULLS FIRST, id LIMIT $2`, [maxAttempts, quota ? geminiBatchSize : 1, config.pilotOnly ?? false])
+  const [first] = candidates
+  if (!first || shutdown.aborted) return { kind: 'idle' }
+  if (quota) {
+    const waitMs = await getGeminiQuotaWait(db, quota, 2)
+    if (waitMs > 0) return { kind: 'idle', waitMs }
   }
+  const beforeRequest = quota ? async () => {
+    try {
+      let waitMs = await getGeminiQuotaWait(db, quota)
+      while (waitMs > 0) {
+        await delay(waitMs, undefined, { signal: shutdown })
+        waitMs = await getGeminiQuotaWait(db, quota)
+      }
+      shutdown.throwIfAborted()
+      await recordGeminiSynopsisRequest(db)
+    } catch (error) {
+      throw new SynopsisQuotaError(error)
+    }
+  } : undefined
+
+  const movies = first.synopsis_attempts === 0 ? candidates.filter(movie => movie.synopsis_attempts === 0) : [first]
+  let outcomes = new Map<string, string | null>()
+  try {
+    outcomes = movies.length > 1
+      ? await generateSynopsisBatch(movies, config, shutdown, fetcher, beforeRequest)
+      : new Map([[first.imdb_id, await generateSynopsis(first, config, shutdown, fetcher, beforeRequest)]])
+  } catch (error) {
+    if (shutdown.aborted) return { kind: 'idle' }
+    if (error instanceof SynopsisQuotaError) throw error.cause
+    if (error instanceof SynopsisProviderPause) {
+      await db.query(`UPDATE film_app.movie_synopsis_provider_gate SET cooldown_until = GREATEST(
+        cooldown_until, clock_timestamp() + $1::double precision * interval '1 millisecond') WHERE singleton`,
+      [error.waitMs])
+      return { kind: 'provider-paused', waitMs: error.waitMs }
+    }
+  }
+
+  for (const movie of movies) {
+    if (shutdown.aborted) return { kind: 'idle' }
+    const synopsis = outcomes.get(movie.imdb_id)
+    const attempts = movie.synopsis_attempts + 1
+    const issue = synopsis === null ? 'review-required'
+      : synopsis === undefined && attempts >= maxAttempts ? 'generation-failed' : null
+    const retryMs = synopsis === undefined && !issue ? (attempts === 1 ? 30_000 : 120_000) : null
+    await db.query(`UPDATE film_app.movie_catalog SET synopsis = $5, synopsis_issue = $6,
+      synopsis_attempts = synopsis_attempts + 1,
+      synopsis_next_attempt_at = clock_timestamp() + $7::double precision * interval '1 millisecond'
+      WHERE id = $1 AND imdb_id = $2 AND synopsis_source = $3 AND synopsis_attempts = $4
+        AND catalog_active AND nullif(btrim(synopsis), '') IS NULL AND synopsis_issue IS NULL`,
+    [movie.id, movie.imdb_id, movie.synopsis_source, movie.synopsis_attempts, synopsis ?? null, issue, retryMs])
+  }
+  return { kind: 'worked' }
 }
 
 export class MovieSynopsisWorker implements OnModuleInit, OnModuleDestroy {

@@ -10,6 +10,7 @@ export function terminalRoomError(error: unknown): TerminalRoomError | undefined
 
 const pollDelay = 2500
 const maxRetryDelay = 30_000
+const maxTimerDelay = 2_147_483_647
 const heartbeatDelay = 60_000
 
 interface RoomSocket {
@@ -48,6 +49,7 @@ export function subscribeRoomUpdates(
   let queuedRefresh = false
   let announcedRevision = -1
   let retryDelay = pollDelay
+  let retryAt = 0
   let socketRetryDelay = pollDelay
   let socketRetryAt = 0
   let heartbeatInFlight = false
@@ -73,9 +75,14 @@ export function subscribeRoomUpdates(
     }
   }
 
+  function scheduleRetry() {
+    timer = setTimeout(tick, Math.min(retryAt - Date.now(), maxTimerDelay))
+  }
+
   async function read() {
     clearTimeout(timer)
     if (signal.aborted || document.hidden) return
+    if (Date.now() < retryAt) return scheduleRetry()
     if (refreshing) {
       queuedRefresh = true
       return
@@ -86,6 +93,7 @@ export function subscribeRoomUpdates(
     restoring = false
     const expectedRevision = announcedRevision
     let caughtUp = false
+    let serverRetryAt: number | undefined
     try {
       const next = await getRoom(code, token, signal)
       if (signal.aborted) return
@@ -96,17 +104,24 @@ export function subscribeRoomUpdates(
       if (caughtUp) retryDelay = pollDelay
     } catch (error) {
       if (signal.aborted || reportTerminal(error)) return
+      if (error instanceof RoomError) serverRetryAt = error.retryAt
       restoring = true
       onHttpUnavailable(true)
     } finally {
       refreshing = false
+      if (!caughtUp) {
+        retryAt = serverRetryAt ?? Date.now() + retryDelay
+        retryDelay = Math.min(retryDelay * 2, maxRetryDelay)
+        queuedRefresh = false
+      }
       if (!signal.aborted && !document.hidden) {
-        if (queuedRefresh) {
+        if (!caughtUp) {
+          scheduleRetry()
+        } else if (queuedRefresh) {
           queuedRefresh = false
           void read()
-        } else if (!caughtUp || !socket?.connected) {
-          timer = setTimeout(tick, retryDelay)
-          if (!caughtUp) retryDelay = Math.min(retryDelay * 2, maxRetryDelay)
+        } else if (!socket?.connected) {
+          timer = setTimeout(tick, pollDelay)
         } else {
           flushChanges()
         }
@@ -116,7 +131,7 @@ export function subscribeRoomUpdates(
 
   function flushChanges() {
     // A mutation returns its own snapshot and may cover its Socket.IO notification.
-    if (!refreshing && !isSaving() && announcedRevision > getRevision()) void read()
+    if (!refreshing && !isSaving() && announcedRevision > getRevision() && Date.now() >= retryAt) void read()
   }
 
   function changed(event: { revision: number }) {
@@ -135,8 +150,10 @@ export function subscribeRoomUpdates(
 
   function tick() {
     if (signal.aborted) return
+    const wasConnected = socket?.connected
     connectSocket()
-    void read()
+    // A synchronous connect already started a read in connected().
+    if (wasConnected || !socket?.connected) void read()
   }
 
   function connected() {

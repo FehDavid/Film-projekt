@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { withTransaction } from './database-transaction.js'
 
 type RecoveryOptions = { apply: boolean } & ({ remaining?: false; limit: number } | { remaining: true; limit?: never })
 
@@ -52,9 +53,7 @@ export async function recoverMovieSynopsisSources(
     return (await pool.query<RecoveryTitle>(legacyCandidates, [limit])).rows
   }
 
-  const db = await pool.connect()
-  try {
-    await db.query('BEGIN')
+  return withTransaction(pool, async db => {
     // Match the metadata worker and catalog import lock order.
     await db.query('LOCK TABLE film_app.movie_metadata_jobs IN EXCLUSIVE MODE')
     await checkRecoveryPilot(db, remaining)
@@ -69,14 +68,8 @@ export async function recoverMovieSynopsisSources(
         SET synopsis_recovery_status = 'queued', synopsis_recovery_pilot = $2, synopsis_issue = NULL
         WHERE id = ANY($1::text[])`, [ids, !remaining])
     }
-    await db.query('COMMIT')
     return rows
-  } catch (error) {
-    await db.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    db.release()
-  }
+  })
 }
 
 type SynopsisState = 'complete' | 'missing-source' | 'waiting-for-source' | 'source-lookup-failed'
