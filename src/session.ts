@@ -85,7 +85,7 @@ export function saveSession(session: Session | null) {
   }
 }
 
-export async function beginVoting(session: Session, offset = session.offset, selection?: MovieSelection): Promise<Session> {
+export function beginVoting(session: Session, offset = session.offset, selection?: MovieSelection): Session {
   if (!selection) throw new Error('Selection unavailable')
   const { movies, expanded, metadata } = selection
   const history = [...movies.map(movie => movie.id), ...readSoloHistory()].slice(0, recentMovieLimit)

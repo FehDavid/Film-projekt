@@ -2,9 +2,37 @@
 
 [Projektleírás](../../README.md) · [UI/UX terv és időcélok](../ui-ux/README.md) · [Katalógusmérések](../katalogus-5000/teszteles.md) · [Tesztelési útmutató](#tesztelési-útmutató) · [Tesztnapló](#tesztnapló)
 
-**A 13 feladatból 10 elkészült.** A tízfős próbában száz szavazatra 90 extra állapotlekérés jutott, szavazatonként 11-ről 8-ra csökkent az SQL-műveletek száma. A válogató mindkét szűk kínálatú próbában 100-ból 100 alkalommal teljesítette a kért arányokat. A következő feladat a [nagy fájlok és az ismétlődő kód rendezése](#11-nagy-fájlok-és-ismétlődő-kód).
+**Az eredeti 13 feladat elkészült. Az [utóellenőrzés](#utóellenőrzés) 6 új teendőt azonosított.** Elsőként a dupla vendégbelépést és az egyéni szavazás elvesztését kell javítani. A [teljes tesztcsomag](#automatikus-ellenőrzés) az `npm.cmd run test:all` paranccsal futtatható. A méréseket és a helyi próbák korlátait a [tesztnapló](#tesztnapló) rögzíti.
 
 A sorrendben az 1–10 fős játék megbízhatósága az első, ezt követi a válaszidő, a szerverterhelés és a karbantarthatóság. Marad a jelenlegi arculat, a tízfilmes kör, a pontozás, a tízfős szobahatár és a meglévő technológiai alap.
+
+## Utóellenőrzés
+
+**2026. december 20. · 0/6 javítva.** A helyi munkapéldányban az alkalmazás típusellenőrzése, a production build, 298 TypeScript-teszt és 6 Python-teszt sikerült. A tízfős próbában mind a 100 szavazatot pontosan egyszer mentette a szerver. Az alábbi eltéréseket külön próbák mutatták ki. Az éles Render- és Supabase-környezetet nem vizsgáltuk.
+
+### 🔴 P1 – Belépés és mentett szavazás
+
+- [ ] **1. Dupla vendégbelépés elveszett válasz után.** Ha a szerver menti a belépést, de a válasz elvész, a [kliens](../../src/room-api.ts#L152) a másik belépési módhoz új kérésazonosítót használ. Helyi PostgreSQL-lel a kód → link és a link → kód sorrendben is két külön „Anna” foglalt helyet. A második tagság miatt a kör egy hiányzó játékosra várhat.
+  - **Javítás és próba.** A két útvonal közösen kezelje a függőben lévő belépést. A [szobatesztekben](../../server/test/rooms.test.ts#L1255) mindkét irányban szakítsd meg az első választ a mentés után. Az újrapróbálkozáskor maradjon egy vendég az eredeti résztvevő-azonosítóval. A kilépés utáni új belépés továbbra is működjön.
+- [ ] **2. A lejárt meghívóból visszalépve törlődik az egyéni kör.** Chrome-ban a harmadik filmnél ugyanazon a lapon megnyitottunk egy lejárt meghívót. A hibaüzenetnél még megvolt a két leadott szavazat. A [Kezdőlap gomb](../../src/main.tsx#L40) után a [mentett munkamenet](../../src/session.ts#L79) törlődött, és frissítés után sem állt vissza.
+  - **Javítás és próba.** Válaszd külön a szobanézet elhagyását az egyéni kör törlésétől. A fenti lépések után az eredeti tízes lista harmadik filmjétől lehessen folytatni a két korábbi szavazattal.
+
+### 🟠 P2 – Válogatás és poszterek
+
+- [ ] **3. Elkerülhető ismétlődés szűk kínálatban.** A [gyors válogatás](../../src/catalog.ts#L220) elfogadja a műfaji és ismertségi arányokat teljesítő listát akkor is, ha korábban ajánlott filmet vett vissza. A próba 10 ismert és 5 kevésbé ismert horrort, valamint 10 ismert és 10 kevésbé ismert akciófilmet használt. Az előzményekben az 5 kevésbé ismert horror szerepelt. A két kérés ismert horror és kevésbé ismert akciófilm volt.
+  - **Mérés.** A 0–99 kezdőértékekkel a 35 filmes kínálatból 98/100 lista ismételt. Az öt korábbi cím nélkül mind a 100 sorsolás teljesítette a kívánt arányokat. A 4991 filmes kiadáson ugyanilyen preferenciákkal 0/100 lista ismételt.
+  - **Javítás és próba.** Ismétlésnél is keress pontos kiosztást az előzmények nélkül. A 35 filmes próbában mind a 100 lista adjon tíz friss címet 5/5 műfaji és 5/5 ismertségi aránnyal. Ha ez lehetetlen, maradjon meg a régebbi ajánlások fokozatos visszaengedése.
+- [ ] **4. A posztervizsgálat csonka képet is elfogad.** A [fejlécvizsgálat](../../server/src/movie-expansion-files.ts#L37) a szimulált HTTP-válaszban kapott 3 bájtos JPEG-et, 8 bájtos PNG-t és 12 bájtos WebP-t is `ok` állapotúnak jelölte. A [kiadás alkalmazása](../../server/scripts/expand-movie-catalog.ts#L85) erre az állapotra támaszkodik. A próba alapján a tényleges katalógus képeinek épsége nem ítélhető meg.
+  - **Javítás és próba.** Kiadás előtt ellenőrizd a teljes kép dekódolhatóságát. A korábban csak fejléc alapján igazolt képeket ellenőrizd újra. Mindhárom csonka minta akadályozza meg az alkalmazást, az érvényes képek menjenek át. Az [eddigi három bájtos sikeres tesztmintát](../../server/test/movie-expansion-apply.test.ts#L44) cseréld valódi képre.
+
+### 🟡 P3 – Tesztek és dokumentáció
+
+- [ ] **5. Két TypeScript-hiba a tesztekben.** A [Wikidata-próba](../../server/test/movie-catalog-wikidata.test.ts#L202) és a [katalógusfelderítési próba](../../server/test/movie-expansion-discovery.test.ts#L102) futáskor sikeres, de szigorú típusellenőrzésnél az `ids.includes(...)` mindkét helyen `TS2345` hibát ad. Az alkalmazás buildje nem ellenőrzi ezeket a tesztfájlokat.
+  - **Javítás és próba.** Az `ids` típusa mindkét helyen legyen explicit `string[]`. A tesztfájlok kapjanak külön típusellenőrzést, amely az összes tesztre és segédfájlra hibamentesen lefut.
+- [ ] **6. Az évhatár leírásából hiányoznak a kivételek.** A [projektleírás](../../README.md#a-magyar-filmes-katalógus-betöltése) 1990-es alsó határt említ. A decemberi kiadásban 42 aktív film ennél korábbi, a legrégebbi 1939-es.
+  - **Javítás és próba.** A fő README ismertesse a [Letterboxd-kivételeket](../katalogus-5000/README.md#41-letterboxd-top-500). A [kiválasztási szabály](../../shared/movie-catalog-policy.ts#L80) az 1990 előtti címeknél az IMDb-azonosító és az év egyezését is megköveteli. A válogatás működése maradjon változatlan.
+
+**Commit előtti ellenőrzés.** A vizsgálat idején 21 új fájlt még nem követett a Git. Köztük voltak az új React-komponensek, a szobakezelő modulok és a [tesztfuttató](../../server/scripts/test-all.mjs). A `git ls-files --others --exclude-standard` paranccsal nézd át az aktuális listát. Ellenőrizd, hogy a szükséges fájlok bekerültek a commitba, majd tiszta munkapéldányból is futtasd a buildet és a teszteket.
 
 ## Haladás
 
@@ -20,9 +48,9 @@ A sorrendben az 1–10 fős játék megbízhatósága az első, ezt követi a v�
 | 8 | [Háttérfolyamatok üresjárata](#8-háttérfolyamatok-üresjárata) | 🟠 P2 | Közepes | 2–4 óra | Kész |
 | 9 | [Filmadatok egységes ellenőrzése](#9-filmadatok-egységes-ellenőrzése) | 🟠 P2 | Közepes | 2–3 óra | Kész |
 | 10 | [Válogatás szűk kínálatból](#10-válogatás-szűk-kínálatból) | 🟡 P3 | Közepes | 4–6 óra | Kész |
-| 11 | [Nagy fájlok és ismétlődő kód](#11-nagy-fájlok-és-ismétlődő-kód) | 🟡 P3 | Közepes | 6–10 óra | Tervezett |
-| 12 | [Katalóguskezelő szkriptek](#12-katalóguskezelő-szkriptek) | 🟡 P3 | Alacsony | 3–5 óra | Tervezett |
-| 13 | [Kód és konfiguráció rendezése](#13-kód-és-konfiguráció-rendezése) | 🟢 P4 | Alacsony | 1–2 óra | Tervezett |
+| 11 | [Nagy fájlok és ismétlődő kód](#11-nagy-fájlok-és-ismétlődő-kód) | 🟡 P3 | Közepes | 6–10 óra | Kész |
+| 12 | [Katalóguskezelő szkriptek](#12-katalóguskezelő-szkriptek) | 🟡 P3 | Alacsony | 3–5 óra | Kész |
+| 13 | [Kód és konfiguráció rendezése](#13-kód-és-konfiguráció-rendezése) | 🟢 P4 | Alacsony | 1–2 óra | Kész |
 
 **Összesen 39–65 fejlesztői óra** egy fejlesztővel, teszteléssel együtt. A becslésből a stabilitásra 11–18, a teljesítményre 14–24, a logikára és a kódszerkezetre 13–21, a végső takarításra 1–2 óra jut.
 
@@ -51,7 +79,7 @@ A [december 18-i soros API-mérésben](../ui-ux/README.md#az-4991-filmes-kataló
 
 ### 1. Szobafrissítések szavazáskor
 
-Az első kilenc [szavazat mentésekor](../../server/src/rooms.ts#L467) csak a szavazó következő filmje változik. A [szerver](../../server/src/room-events.ts#L122) ilyenkor a szavazó összes megnyitott lapját értesíti. Amikor a játékos befejezi a szavazást, mindenki megkapja az új revíziót. A [forrásonkénti korlát](../../server/src/room-rate-limits.ts#L15) továbbra is percenként 600 állapotlekérés.
+Az első kilenc [szavazat mentésekor](../../server/src/rooms.ts#L342) csak a szavazó következő filmje változik. A [szerver](../../server/src/room-events.ts#L122) ilyenkor a szavazó összes megnyitott lapját értesíti. Amikor a játékos befejezi a szavazást, mindenki megkapja az új revíziót. A [forrásonkénti korlát](../../server/src/room-rate-limits.ts#L15) továbbra is percenként 600 állapotlekérés.
 
 | Játékos | Mentett szavazat | Extra GET előtte (modell) | Cél | Extra GET utána (mért) | SQL-művelet szavazás közben |
 |---:|---:|---:|---:|---:|---:|
@@ -88,7 +116,7 @@ A [helyi tároló](../../src/room-storage.ts) a legutóbb használt szobákat r�
 A korábbi megoldásban a szobák, a háttérfolyamatok és az importálók külön kezelték a kikért PostgreSQL-kapcsolatokat. A metaadatkezelő próbájában a kikért kliensnek nem volt saját `error` eseményfigyelője, és sikertelen visszagörgetés után is visszakerült a készletbe.
 
 - [x] A [közös kapcsolatkezelő](../../server/src/database-transaction.ts) a kikérés után saját hibakezelőt állít be. A `withDatabaseClient()` pontosan egyszer szabadítja fel a kapcsolatot, majd eltávolítja a saját figyelőjét. A `withTransaction()` végzi a tranzakció indítását, véglegesítését és visszagörgetését.
-- [x] A sérült kapcsolatot a szerver eldobja, ahogy sikertelen tranzakcióvezérlés vagy zároldás esetén is. A takarítás hibája nem írja felül az eredeti hibát. Bizonytalan `COMMIT` után nincs automatikus írásismétlés. A [szobaváltozás értesítése](../../server/src/rooms.ts#L878) csak sikeres véglegesítés után indul.
+- [x] A sérült kapcsolatot a szerver eldobja, ahogy sikertelen tranzakcióvezérlés vagy zároldás esetén is. A takarítás hibája nem írja felül az eredeti hibát. Bizonytalan `COMMIT` után nincs automatikus írásismétlés. A [szobaváltozás értesítése](../../server/src/rooms.ts#L557) csak sikeres véglegesítés után indul.
 - [x] Mind a kilenc korábbi kapcsolatkérési hely a közös kezelést használja. A zárolási sorrend megmaradt. A [leírásgeneráló](../../server/src/movie-synopsis.ts#L208) a külső kérés alatt csak a munkamenethez kötött zárat tartja. Kapcsolatvesztéskor megszakítja a HTTP-kérést vagy a kvótára várakozást.
 
 **Elfogadási próbák** – A [15 célzott teszt](../../server/test/database-transaction.test.ts) mellett elkülönített PostgreSQL-ben két valódi kapcsolatot szakítottunk meg. A [lekérdezés közbeni bontás](../../server/test/room-lifecycle.test.ts#L72) után az egykapcsolatos készletben nulla foglalt kapcsolat maradt, majd sikerült új szobát létrehozni. A [szimulált HTTP-válaszra váró feldolgozó](../../server/test/movie-synopsis.test.ts#L369) megszakította a kérést. A film próbálkozásszáma nulla maradt, a következő feldolgozás sikerült.
@@ -106,9 +134,9 @@ A [metaadat-feldolgozó](../../server/src/movie-metadata.ts#L134) korábban sike
 
 ### 5. SQL-műveletek szavazatonként
 
-A [szavazás](../../server/src/rooms.ts#L467) mentésenként **11 helyett 8 SQL-műveletet** végez a `BEGIN` és `COMMIT` utasításokkal együtt. Ez 27,3%-os csökkenés. A [személyre szabott szobaállapot](../../server/src/rooms.ts#L725) és az értesítések szabályai változatlanok.
+A [szavazás](../../server/src/rooms.ts#L342) mentésenként **11 helyett 8 SQL-műveletet** végez a `BEGIN` és `COMMIT` utasításokkal együtt. Ez 27,3%-os csökkenés. A [személyre szabott szobaállapot](../../server/src/room-snapshot.ts#L13) és az értesítések szabályai változatlanok.
 
-- [x] A szobazár megszerzése után [egyetlen lekérdezés](../../server/src/rooms.ts#L529) ellenőrzi a tagságot, az aktuális kört és a részvételt, majd filmsorrendben visszaadja a szavazó saját voksait. A többiek preferenciáit kihagyja.
+- [x] A szobazár megszerzése után [egyetlen lekérdezés](../../server/src/room-voting.ts#L15) ellenőrzi a tagságot, az aktuális kört és a részvételt, majd filmsorrendben visszaadja a szavazó saját voksait. A többiek preferenciáit kihagyja.
 - [x] A hibakódok, az ellenőrzések sorrendje és a filmek sorrendje megmaradt. Az azonos voks ismétlésekor nincs új revízió vagy értesítés.
 - [x] A [mérőprogram](../../server/test/catalog-benchmark.ts) külön összesíti a köztes és a kört lezáró szavazatok SQL-műveleteit, adatforgalmát és [zárolási idejét](../../server/test/database-meter.ts).
 
@@ -131,20 +159,20 @@ Tíz főnél egy köztes szavazatra átlagosan 10 270 → 9121 bájt érkezett a
 
 ### 6. Szobák elkülönített karbantartása
 
-A [jelenlét ellenőrzése](../../server/src/rooms.ts#L268) percenként legfeljebb 25 szobát választ ki zárolás nélkül. A szerver az előző lista utolsó szobaazonosítója után folytatja a keresést, majd visszatér a lista elejére. Így a tartósan hibás szobák mellett is sorra kerülnek a többiek. Újraindításkor a keresés elölről indul.
+A [jelenlét ellenőrzése](../../server/src/room-maintenance.ts#L78) percenként legfeljebb 25 szobát választ ki zárolás nélkül. A szerver az előző lista utolsó szobaazonosítója után folytatja a keresést, majd visszatér a lista elejére. Így a tartósan hibás szobák mellett is sorra kerülnek a többiek. Újraindításkor a keresés elölről indul.
 
-- [x] [Szobánként külön tranzakció](../../server/src/rooms.ts#L313) fut. A `FOR UPDATE SKIP LOCKED` kihagyja a foglalt szobát. A további zárolásokra a tranzakció legfeljebb 500 ms-ot vár zárolásonként.
-- [x] A szerver újra ellenőrzi a szoba érvényességét és állapotát, majd a szobazár alatt az aktuális kört és az utolsó jelenlétjelzést. A [távozások feldolgozása](../../server/src/rooms.ts#L600) szavazáskor egyszer ellenőrzi, hogy befejeződött-e a zárolt kör.
+- [x] [Szobánként külön tranzakció](../../server/src/room-maintenance.ts#L121) fut. A `FOR UPDATE SKIP LOCKED` kihagyja a foglalt szobát. A további zárolásokra a tranzakció legfeljebb 500 ms-ot vár zárolásonként.
+- [x] A szerver újra ellenőrzi a szoba érvényességét és állapotát, majd a szobazár alatt az aktuális kört és az utolsó jelenlétjelzést. A [távozások feldolgozása](../../server/src/rooms.ts#L415) szavazáskor egyszer ellenőrzi, hogy befejeződött-e a zárolt kör.
 - [x] A kapcsolatbontás, az értesítés és a filmadatokat feldolgozó háttérfolyamat ébresztése csak sikeres `COMMIT` után indul. Hiba esetén a belső szobaazonosító kerül a helyi naplóba, meghívókód és hitelesítési adat nélkül. A feldolgozás a következő szobával folytatódik.
 
 **Elfogadási próbák** – A [két szobával végzett hibapróbában](../../server/test/room-lifecycle.test.ts#L181) korábban mindkét módosítás visszagördült. A javítás után az egyik szoba lezárult, a másik változatlan maradt, majd a hiba megszűnésekor egyetlen új revízióval frissült. A [26 szobás próbában](../../server/test/room-lifecycle.test.ts#L241) az első 25 próbálkozás hibára futott. A második ciklusban a 26. szoba frissült, a fennmaradó 24 próbálkozás ismét hibára futott. A [közben újraindított és befejezett körök](../../server/test/room-lifecycle.test.ts#L268), a friss jelenlétjelzés, az ötperces türelmi idő, a befejezett szavazólapok és a 24 órás törlés tesztjei is sikerültek.
 
 ### 7. Felesleges React-frissítések
 
-A [szobaállapot átvételekor](../../src/main.tsx#L591) a kliens megtartja a korábbi állapotot, ha az új válasz tartalma azonos. Élő kapcsolat nélkül a [lekérdezés](../../src/room-updates.ts#L11) továbbra is 2,5 másodpercenként indul normál esetben.
+A [szobaállapot átvételekor](../../src/hooks/useRoomActions.ts#L44) a kliens megtartja a korábbi állapotot, ha az új válasz tartalma azonos. Élő kapcsolat nélkül a [lekérdezés](../../src/room-updates.ts#L11) továbbra is 2,5 másodpercenként indul normál esetben.
 
 - [x] Az [összehasonlítás](../../src/room-snapshot.ts#L133) a nézőt, a tagságot, a kör állapotát és a filmadatokat is figyeli. Azonos revíziónál is megjelenhet új poszter vagy IMDb-értékelés. Az azonos válasz lezárja a függőben lévő szinkronizációt, a kapcsolatjelzők külön frissülnek.
-- [x] A [váró](../../src/main.tsx#L921) és a [kör](../../src/main.tsx#L1041) névsora megőrzi a korábbi tömböt, ha a sorok tartalma és sorrendje azonos. A váró csak megváltozott névsornál ellenőrzi az animációkat.
+- [x] A [váró](../../src/components/RoomParticipants.tsx#L6) és a [kör](../../src/components/RoomParticipants.tsx#L66) névsora megőrzi a korábbi tömböt, ha a sorok tartalma és sorrendje azonos. A váró csak megváltozott névsornál ellenőrzi az animációkat.
 - [x] A React Profiler mindkét böngészőben ugyanazt mérte tíz azonos válasznál, stabil kapcsolatjelzőkkel. A táblázat a kezdeti megjelenítés utáni React-frissítéseket és animációellenőrzéseket mutatja.
 
 | Mérés 10 válasznál | Előtte | Utána |
@@ -183,7 +211,7 @@ A kliens korábban elutasította a `film_1` azonosítót, és elfogadta a 65 bet
 - [x] A [filmhez tartozó adatok olvasásakor](../../shared/movie-id.ts#L10) csak saját kulcs számít. A kliens prototípus nélküli objektumban gyűjti a szavazatokat és a metaadatokat. A `__proto__` és a `constructor` érvényes azonosító.
 - [x] A [kiadás előnézete](../../server/src/movie-expansion-apply.ts#L55) mindkét kiadásnál jelzi az ismétlődő posztercímet, az azonos normalizált cím–év párt és a 320 karakternél hosszabb leírást. Az ütközésről szóló hibaüzenet mindkét film IMDb-azonosítóját tartalmazza.
 
-**Elfogadási próbák** – Az [egyéni kör és a mentett munkamenet](../../server/test/frontend-session.test.ts#L31), a [közös kör](../../server/test/rooms.test.ts#L775) és az [import](../../server/test/movie-catalog-import.test.ts#L246) azonosan kezeli a [10 érvényes és 6 hibás azonosítót](../../server/test/movie-id-cases.ts). A [kiadási próbákban](../../server/test/movie-expansion-apply.test.ts#L62) a 320 karakteres leírás és az eltérő évű azonos cím megengedett. A [decemberi kiadás](../../server/test/catalog-release.test.ts) mind a 4991 kártyája használható maradt, a leghosszabb leírás 307 karakteres.
+**Elfogadási próbák** – Az [egyéni kör és a mentett munkamenet](../../server/test/frontend-session.test.ts#L31), a [közös kör](../../server/test/rooms.test.ts#L775) és az [import](../../server/test/movie-catalog-import.test.ts#L246) azonosan kezeli a [10 érvényes és 6 hibás azonosítót](../../server/test/movie-id-cases.ts). A [kiadási próbákban](../../server/test/movie-expansion-apply.test.ts#L162) a 320 karakteres leírás és az eltérő évű azonos cím megengedett. A [decemberi kiadás](../../server/test/catalog-release.test.ts) mind a 4991 kártyája használható maradt, a leghosszabb leírás 307 karakteres.
 
 ## P3 – Válogatás és kódszerkezet
 
@@ -205,30 +233,38 @@ A [`selectMovies`](../../src/catalog.ts#L138) korábban az ismert filmek kereté
 
 ### 11. Nagy fájlok és ismétlődő kód
 
-Az átvizsgáláskor a [`main.tsx`](../../src/main.tsx) 1573, a [`rooms.ts`](../../server/src/rooms.ts) 854 soros volt. Az [egyéni](../../src/main.tsx#L412) és a [társas](../../src/main.tsx#L1089) szavazás külön állítja össze ugyanazt a filmkártyát, folyamatjelzőt és szavazófelületet.
+| Fájl | Átalakítás előtt | Utána | Megmaradt feladat |
+|---|---:|---:|---|
+| [`main.tsx`](../../src/main.tsx) | 1575 sor | 114 sor | Indítás, navigáció, fejléc és súgó |
+| [`rooms.ts`](../../server/src/rooms.ts) | 883 sor | 562 sor | Szoba- és körműveletek összehangolása, zárolás, tranzakciók |
 
-- [ ] Először emeld ki a közös `VotingCard` komponenst. Paraméterként kapja meg az eltérő feliratokat, a mentési állapotot és a szavazás eseménykezelőjét.
-- [ ] Kis lépésekben válaszd szét a képernyőket, a szobaműveleteket és a poszterkezelést. A `main.tsx` az alkalmazás indítását és a képernyők közötti váltást tartsa meg.
-- [ ] A szerveren a `Rooms` publikus felületét megtartva emeld ki az állapotlekérést, a szavazást, a karbantartást és a válogatást. Használd a 3. feladat közös tranzakciókezelését.
+- [x] Az [egyéni](../../src/flows/SoloFlow.tsx#L108) és a [társas](../../src/flows/RoomFlow.tsx#L153) szavazás ugyanazt a [`VotingCard` komponenst](../../src/components/VotingCard.tsx#L22) használja. Filmenként újraindul a szavazat kiválasztása. A többiekre váró képernyő a társas játékban maradt.
+- [x] A képernyők, a [szobaműveletek](../../src/hooks/useRoomActions.ts) és a [poszterkezelés](../../src/hooks/useVotingPosters.tsx) külön modulokba kerültek. A szavazás és az eredmény ugyanazt a körhöz tartozó poszterváltozatot használja.
+- [x] A szerveren külön modul végzi az [állapotlekérést](../../server/src/room-snapshot.ts), a [szavazást](../../server/src/room-voting.ts), a [karbantartást](../../server/src/room-maintenance.ts) és a [válogatást](../../server/src/catalog-selection.ts). A `Rooms` publikus felülete és a [közös tranzakciókezelés](../../server/src/database-transaction.ts) megmaradt. Az értesítések a tranzakció sikeres lezárása után indulnak.
 
-Javasolt elrendezés a kiemelt részekhez
+A kiemelt részek helye
 
 ```text
 src/
 ├── main.tsx
+├── room-errors.ts
 ├── components/
 │   ├── Home.tsx
 │   ├── CodeJoin.tsx
+│   ├── Controls.tsx
+│   ├── Preferences.tsx
 │   ├── VotingCard.tsx
 │   ├── MovieCard.tsx
 │   ├── Results.tsx
+│   ├── RoomParticipants.tsx
+│   ├── RoomConfirmation.tsx
 │   └── RoomInvite.tsx
 ├── flows/
 │   ├── SoloFlow.tsx
 │   └── RoomFlow.tsx
 └── hooks/
     ├── useRoomActions.ts
-    ├── useVotingPosters.ts
+    ├── useVotingPosters.tsx
     └── useAssemblyMessage.ts
 
 server/src/
@@ -240,31 +276,33 @@ server/src/
 └── database-transaction.ts
 ```
 
-**Elfogadás** – Minden kiemelés után fussanak a kapcsolódó tesztek. Az egyéni és a társas szavazás, a fókusz, az animációk, a poszterek újrafelhasználása és a szerver válaszformátuma maradjon változatlan.
+**Elfogadási próbák** – Minden kliensoldali kiemelés után lefutott az 58 kapcsolódó teszt. A szerveren a válogatás 7, az állapotlekérés 10, a szavazás 8, a karbantartás 21 célzott próbája sikerült. A két névsor profilozása a `RoomParticipants.tsx` komponenseiben folytatódik.
+
+**Böngészős ismétlés** – A helyi build után a `node outputs/catalog-5000/browser/voting-card-task11.mjs` parancs Chrome-ban és Edge-ben ellenőrzi a két játékmódot, a dupla kattintást, a fókuszt, az animációkat és az elforgatás utáni poszterválasztást. Az élőben érkező eredmény animációja megjelenik, a visszaállított eredményé kimarad. A [7. feladat](#7-felesleges-react-frissítések) profilozójához hasonlóan a szkript Gitből kizárt helyi fájl, szimulált válaszokkal fut.
 
 ### 12. Katalóguskezelő szkriptek
 
-A [hiányzó metaadatok pótlása](../../server/src/movie-metadata-fill.ts#L149) táblazárak mellett akár 42 külön írást végez. A [poszterellenőrző parancs](../../server/scripts/expand-movie-catalog.ts#L39) az adatbázis aktív filmjeit vizsgálja, miközben a kiadás alkalmazásához az összes új poszter igazolása is kell. A decemberi kiadásban 3000 új posztercím szerepelt.
+- [x] A [metaadatok pótlása](../../server/src/movie-metadata-fill.ts#L149) a zárolás után újra ellenőrzi az IMDb-azonosságot és csak a még üres mezőkre készít módosítást. A [kötegelt SQL-írás](../../server/src/movie-metadata-fill.ts#L179) után a sorszámot is ellenőrzi. Eltérés vagy sikertelen biztonsági mentés esetén a tranzakció visszagördül.
+- [x] A [poszterellenőrző parancs](../../server/scripts/expand-movie-catalog.ts#L53) a `--release` kapcsolóval a helyi `release.json` listáját vizsgálja. A [folytatható ellenőrzés](../../server/src/movie-expansion-files.ts#L58) a már igazolt URL-eket kihagyja.
+- [x] Az [előnézet](../../server/scripts/expand-movie-catalog.ts#L75) külön számolja az igazolt, függőben lévő, hibás és újrapróbálandó képeket. A hiányzó gyorsítótár üresnek számít, a sérült fájl hibát jelez. Az alkalmazás feltétele az összes kép sikeres ellenőrzése, a kiadás, az előnézet és a megadott lenyomat egyezése.
 
-- [ ] Készítsd elő a ténylegesen változó sorokat és a mentést. Egyetlen `jsonb_to_recordset` alapú SQL-utasítással pótold az üres mezőket. Ellenőrizd az IMDb-azonosságot és a módosított sorok számát. Tartsd meg a zárolási sorrendet és a visszagörgetést.
-- [ ] Az `npm.cmd run movies:catalog:expand -- posters --release` új kapcsolója a helyi `release.json` listáján futtassa a [folytatható posztervizsgálatot](../../server/src/movie-expansion-files.ts#L49).
-- [ ] Hiányzó gyorsítótár mellett az előnézet mutassa függőben a vizsgálatokat. Alkalmazáskor továbbra is minden képhez sikeres ellenőrzés és az előnézettel egyező tartalom kelljen.
+**Elfogadási próbák** – A [42 filmes próba](../../server/test/movie-metadata.test.ts#L447) 42 helyett 1 írást mért, ismétléskor 0-t. A [megszakított vizsgálat](../../server/test/movie-expansion-apply.test.ts#L65) folytatásakor 12-ből csak 9 képet kellett újra lekérni. Az [előnézet és az alkalmazás próbája](../../server/test/movie-expansion-apply.test.ts#L94) a megváltoztatott kiadást és a hibás képeket is kiszűrte.
 
-**Elfogadás** – 42 módosítás egyetlen kötegelt írással történjen. Sikertelen mentésnél semmi ne változzon. Üres gyorsítótárral, megszakítás után és hibás képpel is próbáld ki a kiadás előkészítését. Az ismételt futtatás hagyja ki a már igazolt képeket.
+A [kiadás előtti poszterellenőrzés](../katalogus-5000/README.md#kiadás-előtti-poszterellenőrzés) lépései és a kapcsolók használata a katalógus útmutatójában találhatók.
 
 ## P4 – Kódtisztítás
 
 ### 13. Kód és konfiguráció rendezése
 
-- [ ] A [`MovieRating`](../../src/main.tsx#L1528) mindkét hívója igaz `showMissing` értéket ad át. Távolítsd el a paramétert és a használaton kívüli ágat, a hiányzó érték felirata maradjon meg.
-- [ ] A [`beginVoting`](../../src/session.ts#L88) szinkron műveleteket végez. Hagyd el az `async` jelölést és a felesleges `await` hívást. A [munkamenettesztben](../../server/test/frontend-session.test.ts) a hibát szinkron kivételként ellenőrizd.
-- [ ] Ellenőrizd a belső segédfüggvények importjait, majd szüntesd meg a csak helyben használt exportokat, például a [`verifyMetadata`](../../server/src/movie-expansion-enrich.ts#L70) esetében. A [`reserveMetadataLookup`](../../server/src/movie-metadata-fill.ts#L66) függvényt már a kapcsolatmegszakítási tesztek is használják.
-- [ ] A [TMDB-logóra](../../public/tmdb-logo.svg) nincs kódhivatkozás. Törlés előtt ellenőrizd, szükség lesz-e rá a forrásmegjelöléshez.
-- [ ] Egyeztesd a [Render-beállításokat](../../render.yaml) és a [telepítési útmutatót](../../deploy/README.md). Jelöld, hogy a jelenlegi felület nem olvassa a `VITE_PRIVACY_*` mezőket.
-- [ ] A [projektleírásban](../../README.md) pontosítsd a korábbi 2000 filmes célértéket. Az [általános cél](../../shared/movie-catalog-policy.ts#L10) 5000, a [decemberi kiadás](../katalogus-5000/README.md) 4991 film.
-- [ ] A [`package.json`](../../package.json) kapjon `test:all` parancsot, amely az összes `*.test.ts` fájlt felderíti, sorosan futtatja, majd elindítja a Python-teszteket. A mostani npm-csoportokból öt TypeScript-tesztfájl kimarad. A hiányzó mentések miatt kihagyott próbák száma legyen látható.
+- [x] A [`MovieRating`](../../src/components/MovieCard.tsx#L87) mindkét képernyőn ugyanúgy kezeli a pontszámot, a betöltést és a „Nincs IMDb-adat” feliratot. A `showMissing` kapcsoló megszűnt.
+- [x] A [`beginVoting`](../../src/session.ts#L88) szinkron módon adja vissza a munkamenetet. A [teszt](../../server/test/frontend-session.test.ts#L13) hiányzó válogatásnál szinkron kivételt vár.
+- [x] A TypeScript hivatkozásvizsgálata alapján kilenc helyben használt deklaráció, köztük a [`verifyMetadata`](../../server/src/movie-expansion-enrich.ts#L70) exportját eltávolítottuk. A [`reserveMetadataLookup`](../../server/src/movie-metadata-fill.ts#L66) továbbra is elérhető a kapcsolatmegszakítási tesztekből.
+- [x] A [TMDB-logót](../../public/tmdb-logo.svg) megtartottuk. A decemberi kiadás mind a 4991 képcíme a TMDB kiszolgálójára mutat. A ReelDB-n keresztül kapott címekre vonatkozó [forrásmegjelölési feltételek ellenőrzése](../../deploy/README.md#1-készítsd-elő-a-supabase-adatbázist) külön kiadási teendő.
+- [x] A [Render Blueprint](../../render.yaml) két kézzel kitöltendő mezőt kér. A [telepítési útmutató](../../deploy/README.md) jelzi, hogy a felület nem olvassa a `VITE_PRIVACY_*` mezőket, és a legutóbbi migráció a `016_room_join_code.sql`.
+- [x] A [projektleírás](../../README.md#a-magyar-filmes-katalógus-betöltése) megkülönbözteti az [5000 filmes általános célt](../../shared/movie-catalog-policy.ts#L10) és a [4991 filmes decemberi kiadást](../katalogus-5000/README.md).
+- [x] A [`test:all` parancs](../../package.json) [futtatója](../../server/scripts/test-all.mjs) automatikusan felderíti a teszteket. A célzott parancsok által lefedett 21 TypeScript-fájlon túl további ötöt is futtat, majd a Python-próbákat indítja el.
 
-**Elfogadás** – A típusellenőrzés, a teljes tesztcsomag és a build sikeres. Maradjon működőképes a mentett kör visszaállítása, a hiányzó IMDb-adat jelzése és a katalógusimport.
+**Elfogadási próbák** – A mentett kör visszaállítása, az IMDb-értékek megjelenítése és a katalógusimport sikeres volt. A típusellenőrzés, a teljes tesztcsomag és a build is átment.
 
 **Megtartandó részek** – A beépített kis katalógust az [importáló](../../server/src/movie-catalog-import.ts#L319) használja, és nem kerül bele a böngésző JavaScript-csomagjába. A Socket.IO [második jogosultság-ellenőrzése](../../server/src/room-events.ts#L105) a csatlakozás közben megszűnő tagságot kezeli. A statikus vizsgálat nem azonosított biztosan törölhető CSS-osztályt.
 
@@ -274,16 +312,16 @@ A [hiányzó metaadatok pótlása](../../server/src/movie-metadata-fill.ts#L149)
 
 A projekt gyökerében, Node.js 24-gyel és Pythonnal futtasd az alábbi PowerShell-parancsokat. A szobaműveletek gyors ellenőrzéséhez az `npm.cmd run test:rooms` és az `npm.cmd run test:security` együtt fedi le a szervert, a kliensfrissítéseket és a kéréskorlátokat. Az adatbázis-kapcsolatok hibakezelését az `npm.cmd run test:rooms` és az `npm.cmd run test:metadata` együtt ellenőrzi.
 
-A teljes, mentett katalógusos futáshoz az `outputs/catalog-5000/` mappában szükség van a `source.json`, `release.json` és `review.json` fájlokra. Ezek helyi, Gitből kizárt állományok. Az alábbi parancsokkal már a 13. feladat előtt is lefuttatható a teljes csomag.
-
 ```powershell
-$env:FILMEST_ROUND_BASELINE = 'outputs/catalog-5000/source.json'
-$env:FILMEST_ROUND_RELEASE = 'outputs/catalog-5000/release.json'
-$tests = Get-ChildItem -File server/test -Filter '*.test.ts' | ForEach-Object { $_.FullName }
-node_modules/.bin/tsx.cmd --tsconfig server/tsconfig.json --test --test-concurrency=1 $tests
-python -X utf8 -B server/test/expansion-workbooks.test.py
+npm.cmd run test:all
 npm.cmd run build
 ```
+
+A futtató a `server/test` könyvtárban és alkönyvtáraiban keresi a `*.test.ts` és `*.test.py` fájlokat. A TypeScript-fájlokat név szerint rendezve, sorosan futtatja. Utána a Python-tesztek is lefutnak. Bármelyik tesztcsomag hibája esetén a parancs hibakóddal tér vissza.
+
+A teljes kiadási próbához az `outputs/catalog-5000/` mappában legyen meg a `source.json`, a `release.json` és a `review.json`. Ezek a helyi fájlok nem részei a Git-tárolónak. Hiányos alapértelmezett készletnél a körpróbák generált adatokkal futnak. A négy mentésfüggő teszt kimarad, a számuk a `skipped` sorban látható.
+
+Másik mentéshez a `FILMEST_ROUND_BASELINE` változóban a kiinduló katalógus, a `FILMEST_ROUND_RELEASE` változóban a kiadás útvonalát adhatod meg. A `review.json` a kiadás mellett legyen. A megadott útvonalak elsőbbséget élveznek. Kézzel megadott beállításnál a hiányos készlet hibát jelez.
 
 ### Teljesítménymérés
 
@@ -347,7 +385,7 @@ Az alábbi bejegyzések a felmérést és a javítások ellenőrzését rögzít
 | 2026. 12. 19. | 8. | Időzítők vizsgálata | Előtöltéssel 30 másodperces üresjárati időköz | 24 órás szimuláció |
 | 2026. 12. 19. | 8. javítás | `845650f` alapú munkapéldány az 5–7. feladattal, Node.js 24.21.0, szimulált 24 óra | Indulás után 2880 → 96 teljes katalógusvizsgálat, 2880 → 290 leírásellenőrzés. Az üres metaadat-feladatsor ellenőrzése 2880 maradt. | Az éles adatbázis tényleges terhelése külön mérendő. |
 | 2026. 12. 19. | 8. ellenőrzés | Elkülönített PostgreSQL, szimulált szolgáltatók, 4991 filmes helyi katalógus | 58/58 célzott teszt, összesen 273/273 TypeScript- és 6/6 Python-teszt, 0 kihagyás. Sikeres típusellenőrzés és build. A 2, 5 és 10 fős próbában 164, 440 és 980 SQL-művelet, nulla 429-es válasz, elveszett vagy kétszer mentett szavazat nélkül. | Nincs nyitott helyi elfogadási próba. |
-| 2026. 12. 19. | 8. háttérkvóta | `845650f` alapú munkapéldány, helyi PostgreSQL, 900 korábbi kérés | A [határidőpróbában](../../server/test/movie-metadata.test.ts#L572) a háttérkvóta kimerülése korábban késleltette az aktív kör filmjeit is. A javítás után a 300 ms múlva újrapróbálható és a 600 ms múlva felszabaduló film feldolgozása külön ébresztés nélkül elindult. A háttérfeladat tovább várt. | A kvótát minden kérés előtt ellenőrzi a szerver. |
+| 2026. 12. 19. | 8. háttérkvóta | `845650f` alapú munkapéldány, helyi PostgreSQL, 900 korábbi kérés | A [határidőpróbában](../../server/test/movie-metadata.test.ts#L633) a háttérkvóta kimerülése korábban késleltette az aktív kör filmjeit is. A javítás után a 300 ms múlva újrapróbálható és a 600 ms múlva felszabaduló film feldolgozása külön ébresztés nélkül elindult. A háttérfeladat tovább várt. | A kvótát minden kérés előtt ellenőrzi a szerver. |
 | 2026. 12. 19. | 8. záróellenőrzés | Node.js 24.21.0, 26 tesztfájl, 4991 filmes helyi katalógus | 59/59 célzott teszt, összesen 274/274 TypeScript- és 6/6 Python-teszt, 0 kihagyás. Sikeres típusellenőrzés és build. A 24 órás szimuláció és a többklienses próba eredményei változatlanok. | Nincs nyitott helyi elfogadási próba. |
 | 2026. 12. 19. | 9. | Helyi azonosítópróba | A `film_1` és a 65 betűs azonosító ellenőrzése eltért. | Határértékek minden rétegben |
 | 2026. 12. 19. | 9. javítás | `845650f` alapú munkapéldány az 5–8. feladattal, Node.js 24.21.0, elkülönített PostgreSQL | 1/14 → 14/14 sikeres célzott próba. A kétfős körben mindkét különleges kulcsú film két szavazatot kapott. Mindkét előnézet elutasította a három vizsgált adathibát. | Az API és az adatbázisséma változatlan maradt. |
@@ -358,5 +396,14 @@ Az alábbi bejegyzések a felmérést és a javítások ellenőrzését rögzít
 | 2026. 12. 19. | 10. időmérés | Katalógusonként három helyi futás mediánja, futásonként 1000 sorsolás | 1994 filmnél p50 0,33 → 0,33 ms, p95 0,51 → 0,52 ms. 4991 filmnél p50 0,81 → 0,81 ms, p95 1,04 → 1,09 ms. | A p95 értékek a módosítás előtti futások tartományán belül maradtak. |
 | 2026. 12. 19. | 10. ellenőrzés | 26 tesztfájl, helyi PostgreSQL és mentett katalógusok | 12/12 válogatási próba, 294/294 TypeScript- és 6/6 Python-teszt, 0 kihagyás. Sikeres típusellenőrzés és build. | A 2, 5 és 10 fős próbában 2, 20 és 90 extra GET, nulla 429-es válasz, elveszett vagy kétszer mentett szavazat nélkül. |
 | 2026. 12. 19. | 11. | Kódvizsgálat | Két helyen áll össze a szavazófelület. | Közös komponens ellenőrzése mindkét játékmódban |
+| 2026. 12. 20. | 11. kiemelések | `07e36b9` alapú munkapéldány, Node.js 24.21.0, helyi PostgreSQL | Két külön szavazófelület helyett egy közös komponens. A `main.tsx` 1575 → 114 sor, a `rooms.ts` 883 → 562 sor. A `Rooms` metódusainak paraméterei és visszatérési típusai változatlanok. | A szavazás továbbra is legfeljebb 8 SQL-művelet. |
+| 2026. 12. 20. | 11. böngészőpróba | Playwright, Chrome 159.0.8154.108, Edge 159.0.4402.55, helyi build | 10/10 teljes szavazási próba. Mindkét böngészőben 10 azonos állapotlekérésre 0 felesleges névsorfrissítés és 0 animációellenőrzés jutott. | Asztali és érintéses mobilnézet, normál és csökkentett mozgás. Fizikai telefonon és éles hálózaton külön mérendő. |
+| 2026. 12. 20. | 11. záróellenőrzés | 26 tesztfájl, 4991 filmes helyi kiadás | 294/294 TypeScript- és 6/6 Python-teszt, 0 kihagyás. Sikeres típusellenőrzés és build. A 2, 5 és 10 fős próbában 2, 20 és 90 extra GET, 164, 440 és 980 SQL-művelet. | Nulla 429-es válasz, elveszett vagy kétszer mentett szavazat nélkül. |
 | 2026. 12. 19. | 12. | Szkriptvizsgálat és a helyi katalógusmentések összevetése | 3000 új posztercím hiányzott a kiinduló kínálatból. | Kötegelt írás és kiadás előtti képaudit |
+| 2026. 12. 20. | 12. kötegelt mentés | `07e36b9` alapú munkapéldány a 11. feladattal, Node.js 24.21.0, elkülönített PostgreSQL | 42 filmnél 42 → 1 SQL-írás. Az ismétlés 0 írás. A már meglévő értékelés megmaradt. Eltérő IMDb-azonosító, kihagyott sor vagy mentési hiba esetén sem maradt részleges módosítás. | Nincs. |
+| 2026. 12. 20. | 12. posztervizsgálat | Ideiglenes könyvtárak, szimulált HTTP-válaszok és a decemberi kiadás másolata | A korábbi fájlhiány miatti leállás helyett 4991 függőben lévő kép. A korábbi kínálat igazolásaival 3000, teljes gyorsítótárral 0 maradt. Az újra előállított kiadás és előnézet egyezett a mentettel. A megszakított próbában 3 sikeres kép kimaradt, 1 hibás és 8 átmenetileg elérhetetlen kép újra sorra került. | A mentett 4991 igazolást használtuk, külső kérések és éles adatbázis-módosítás nélkül. |
+| 2026. 12. 20. | 12. záróellenőrzés | 26 tesztfájl, helyi PostgreSQL és mentett katalógusok | 298/298 TypeScript- és 6/6 Python-teszt, 0 kihagyás. Sikeres típusellenőrzés és build. | Nincs. |
 | 2026. 12. 19. | 13. | Importok, build és npm-parancsok ellenőrzése | A 25 TypeScript-tesztfájlból 20 szerepel a tesztcsoportokban. | Teljes tesztparancs és kódtisztítás ellenőrzése |
+| 2026. 12. 20. | 13. kódtisztítás | `07e36b9` alapú munkapéldány a 11–12. feladattal, TypeScript-hivatkozásvizsgálat, Node.js 24.21.0 | 9 kizárólag helyben használt export megszűnt. A szinkron működést ellenőrző munkamenettesztek 6/10 → 10/10. Az IMDb-megjelenítés 5/5 próbája sikerült, a régi kód kapcsoló nélkül üresen hagyta a hiányzó értéket. | A TMDB-logó megmaradt. A forrásmegjelölés tisztázása kiadási teendő. |
+| 2026. 12. 20. | 13. tesztfuttató | 26 TypeScript-fájl, 1 Python-fájl, helyi PostgreSQL | Az npm-csoportok 21 fájlja helyett 26 TypeScript-fájl. A mentett kiadással 298/298, külön munkapéldányban mentések nélkül 294 sikeres, 4 kihagyott, 0 hibás próba. Mindkétszer 6/6 Python-teszt. Hibás útvonal, sérült JSON, TypeScript- és Python-teszthiba esetén hibakód. | Nincs. |
+| 2026. 12. 20. | 13. záróellenőrzés | Helyi build, Chrome 159 és Edge 159, szimulált API | Sikeres típusellenőrzés és build, 10/10 böngészős szavazási próba egyéni és társas körökkel. A Render beállításait és az útmutatót a helyi fájlokban egyeztettük. | Fizikai telefonon és éles környezetben külön ellenőrizendő. |

@@ -10,13 +10,14 @@ export const votes = {
 } as const
 
 export type Vote = keyof typeof votes
+export const voteOptions = Object.keys(votes) as Vote[]
 
 export interface Ballot {
   name: string
   votes: Record<string, Vote>
 }
 
-export interface MovieResult {
+interface MovieResult {
   movie: Movie
   counts: Record<Vote, number>
   details: { name: string; vote: Vote }[]

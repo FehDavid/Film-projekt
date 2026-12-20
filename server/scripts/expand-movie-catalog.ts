@@ -1,14 +1,16 @@
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { letterboxdYears, catalogTarget } from '../../shared/movie-catalog-policy.js'
 import { loadBindings } from '../src/movie-catalog-wikidata.js'
 import { makePool } from '../src/database.js'
 import { discoverMovies } from '../src/movie-expansion-discovery.js'
-import { auditPosters, load, save } from '../src/movie-expansion-files.js'
+import { auditPosters, load, loadPosters, save } from '../src/movie-expansion-files.js'
+import { isReelDbImdbId, readReelDbPosterUrl } from '../src/movie-metadata-sync.js'
 import { enrich, lastQuota, publishedFirst, readResults, workbookCount } from '../src/movie-expansion-enrich.js'
 import { applyExpansion, previewExpansion, readExpansionCatalog, type ExpansionMovie } from '../src/movie-expansion-apply.js'
 import omissions from './expansion-omissions.json' with { type: 'json' }
 import type { CatalogImportMovie, WikidataBinding } from '../src/movie-catalog-import.js'
-import { mkdir } from 'node:fs/promises'
 
 const dir = 'outputs/catalog-5000'
 const path = (name: string) => join(dir, name + '.json')
@@ -25,25 +27,37 @@ const titles: Record<string, string> = {
   tt1074638:'Skyfall', tt17527468:'Bottoms', tt0075148:'Rocky', tt0418279:'Transformers',
 }
 
+async function databaseCatalog() {
+  const pool = makePool(process.env.DATABASE_URL!, 'DATABASE_URL', { useBundledSupabaseCa: true })
+  try {
+    return await readExpansionCatalog(pool)
+  } finally { await pool.end() }
+}
+
+async function releasePosters() {
+  const movies = await load<ExpansionMovie[]>(path('release'))
+  if (!Array.isArray(movies) || !movies.length || movies.some(m => !isReelDbImdbId(m?.imdbId)
+    || !m.posterUrl || readReelDbPosterUrl(m.posterUrl, m.imdbId) !== m.posterUrl)) {
+    throw new Error('Invalid posters in release.json. Create a new preview.')
+  }
+  return movies
+}
+
 async function main() {
   await mkdir(dir, { recursive: true })
   if (action === 'snapshot') {
-    const pool = makePool(process.env.DATABASE_URL!, 'DATABASE_URL', { useBundledSupabaseCa: true })
-    try {
-      const rows = await readExpansionCatalog(pool)
-      const { writeFile } = await import('node:fs/promises')
-      await writeFile(path('source'), JSON.stringify(rows), { flag: 'wx' })
-    } finally { await pool.end() }
+    const rows = await databaseCatalog()
+    await writeFile(path('source'), JSON.stringify(rows), { flag: 'wx' })
     return
   }
   if (action === 'posters') {
-    const pool = makePool(process.env.DATABASE_URL!, 'DATABASE_URL', { useBundledSupabaseCa: true })
-    try {
-      const active = (await readExpansionCatalog(pool)).filter(m => m.catalogActive)
-      const states = await auditPosters(dir, active, process.argv[3] === '--refresh')
-      console.log(active.filter(m => !m.posterUrl || states[m.posterUrl] !== 'ok')
-        .map(m => ({ imdbId: m.imdbId, status: m.posterUrl ? states[m.posterUrl] : 'missing' })))
-    } finally { await pool.end() }
+    const { values } = parseArgs({
+      args: process.argv.slice(3), options: { release: { type: 'boolean' }, refresh: { type: 'boolean' } },
+    })
+    const movies = values.release ? await releasePosters() : (await databaseCatalog()).filter(m => m.catalogActive)
+    const states = await auditPosters(dir, movies, values.refresh)
+    console.log(movies.filter(m => !m.posterUrl || states[m.posterUrl] !== 'ok')
+      .map(m => ({ imdbId: m.imdbId, status: m.posterUrl ? states[m.posterUrl] : 'missing' })))
     return
   }
   const source = await load<ExpansionMovie[]>(path('source'))
@@ -58,18 +72,22 @@ async function main() {
       .map(m => m.imdbId === 'tt12133722' && m.duration === 125 ? { ...m, duration: 85 } : m)
     const after = [...retained, ...additions]
     const review = previewExpansion(source, after, [], 'December-4991')
-    const posters = await load<Record<string, string>>(path('posters'))
-    const pending = after.filter(m => posters[m.posterUrl!] !== 'ok').length
+    const posters = await loadPosters(dir)
+    const counts = { ok: 0, pending: 0, broken: 0, retry: 0 }
+    for (const movie of after) counts[posters[movie.posterUrl!] ?? 'pending']++
     if (action === 'preview') {
       await save(path('release'), after)
       await save(path('review'), review)
       console.log({ active: after.length, added: review.added.length, archived: review.archived,
-        repaired: review.repaired, pending, selection: review.selection })
+        repaired: review.repaired, ...counts, selection: review.selection })
       return
     }
+    if (counts.ok !== after.length) throw new Error('Check posters with posters --release before applying.')
     const approved = await load<typeof review>(path('review'))
-    if (pending || approved.edition !== review.edition || approved.selection !== process.argv[3]
-        || approved.selection !== review.selection) throw new Error('Check posters and the preview fingerprint.')
+    const release = await load<ExpansionMovie[]>(path('release'))
+    if (review.selection !== process.argv[3] || !isDeepStrictEqual(approved, review) || !isDeepStrictEqual(release, after)) {
+      throw new Error('The release or preview changed. Check the preview fingerprint.')
+    }
     const pool = makePool(process.env.MIGRATION_DATABASE_URL!, 'MIGRATION_DATABASE_URL', { useBundledSupabaseCa: true })
     try {
       console.log(await applyExpansion(pool, after, approved, path('backup-' + Date.now())))

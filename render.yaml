@@ -20,7 +20,3 @@ services:
         value: server/prod-ca-2021.crt
       - key: ROOM_SESSION_SECRET
         sync: false
-      - key: VITE_PRIVACY_OPERATOR_NAME
-        sync: false
-      - key: VITE_PRIVACY_CONTACT_EMAIL
-        sync: false

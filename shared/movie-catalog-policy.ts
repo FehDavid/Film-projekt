@@ -77,12 +77,12 @@ export function bundledMovieImdbId(id: string): string | undefined {
   return Object.hasOwn(imdbIdByMovie, id) ? imdbIdByMovie[id] : undefined
 }
 
-export function isCatalogMovieEligible(year: number, imdbId: string): boolean {
+function isCatalogMovieEligible(year: number, imdbId: string): boolean {
   const listed = letterboxdYears.get(imdbId)
   return Number.isInteger(year) && (listed !== undefined && listed < firstCatalogYear ? listed === year : year >= firstCatalogYear) && !Object.hasOwn(catalogExclusions, imdbId)
 }
 
-export function isFeatureRuntime(duration: number | null): boolean {
+function isFeatureRuntime(duration: number | null): boolean {
   return duration !== null && Number.isSafeInteger(duration) && duration >= minimumFeatureMinutes
 }
 

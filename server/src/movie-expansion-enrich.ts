@@ -67,7 +67,7 @@ export async function readResults(directory: string) {
   return results
 }
 
-export async function verifyMetadata(
+async function verifyMetadata(
   movie: CatalogImportMovie, response: Awaited<ReturnType<typeof requestReelDbMetadata>>, fetcher = fetch,
 ): Promise<Result> {
   if (response.kind !== 'title') return { state: 'unavailable', detail: response.kind }

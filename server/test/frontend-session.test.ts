@@ -10,8 +10,8 @@ import { invalidMovieIds, validMovieIds } from './movie-id-cases.js'
 
 const legacyRound = { movies: catalog.slice(0, 10), expanded: false }
 
-test('network failure cannot start a local fallback round', async () => {
-  await assert.rejects(beginVoting(newSession()), /unavailable/)
+test('network failure cannot start a local fallback round', () => {
+  assert.throws(() => beginVoting(newSession()), /unavailable/)
 })
 
 function mockSessionStorage() {
@@ -36,7 +36,7 @@ test('solo movie IDs survive metadata parsing, votes, storage and history', asyn
   const preference = { genres: ['comedy' as const], familiarity: 'any' as const }
   const selection = await requestSoloRound(preference, new AbortController().signal)
   assert.ok(selection?.metadata)
-  const session = await beginVoting({ ...newSession(), preference }, 0, selection)
+  const session = beginVoting({ ...newSession(), preference }, 0, selection)
   assert.deepEqual(recentSoloMovieIds(), validMovieIds)
   for (const id of validMovieIds) {
     assert.ok(Object.hasOwn(selection.metadata, id))
@@ -60,17 +60,17 @@ test('invalid movie IDs cannot enter solo rounds, saved sessions or history', as
   for (const id of invalidMovieIds) {
     movies[0].id = id
     assert.equal(await requestSoloRound(preference, new AbortController().signal), undefined, id)
-    saveSession(await beginVoting({ ...newSession(), preference }, 0, { movies, expanded: false }))
+    saveSession(beginVoting({ ...newSession(), preference }, 0, { movies, expanded: false }))
     assert.equal(loadSession(), null, id)
     assert.deepEqual(recentSoloMovieIds(), [], id)
   }
 })
 
-test('returning home retains the last 50 solo film IDs without retaining the old ballot', async context => {
+test('returning home retains the last 50 solo film IDs without retaining the old ballot', context => {
   context.after(mockSessionStorage())
   for (let i = 0; i < 6; i++) {
     const movies = legacyRound.movies.map((m, j) => ({ ...m, id: 'movie-' + (i * 10 + j) }))
-    await beginVoting(newSession(), 0, { movies, expanded: false })
+    beginVoting(newSession(), 0, { movies, expanded: false })
     saveSession(null)
     assert.equal(loadSession(), null)
   }
@@ -81,11 +81,11 @@ test('returning home retains the last 50 solo film IDs without retaining the old
   assert(!ids.includes('movie-0'))
 })
 
-test('a repeated solo list still counts as one of the five most recent rounds', async context => {
+test('a repeated solo list still counts as one of the five most recent rounds', context => {
   context.after(mockSessionStorage())
   const older = legacyRound.movies.map(movie => ({ ...movie, id: 'old-' + movie.id }))
-  await beginVoting(newSession(), 0, { movies: older, expanded: false })
-  for (let i = 0; i < 5; i++) await beginVoting(newSession(), i, legacyRound)
+  beginVoting(newSession(), 0, { movies: older, expanded: false })
+  for (let i = 0; i < 5; i++) beginVoting(newSession(), i, legacyRound)
   assert.deepEqual(recentSoloMovieIds(), legacyRound.movies.map(movie => movie.id))
 })
 
@@ -95,11 +95,11 @@ test('discard a saved voting session that has no films left to display', context
   assert.equal(loadSession(), null)
 })
 
-test('resume a saved fallback round without newer optional metadata', async context => {
+test('resume a saved fallback round without newer optional metadata', context => {
   context.after(mockSessionStorage())
   const initial = newSession()
   initial.preference = { genres: ['comedy'], familiarity: 'any' }
-  const round = await beginVoting(initial, 0, legacyRound)
+  const round = beginVoting(initial, 0, legacyRound)
   const { metadata: _metadata, ...saved } = { ...round, ballots: { [round.movies[0].id]: 'watch' as const } }
   saveSession(saved)
   assert.deepEqual(loadSession(), saved)
@@ -132,11 +132,11 @@ test('only vetted hybrids can pass the animation gate without an animation prefe
   assert.deepEqual(selectMovies([animation], 0, source).movies.map(movie => movie.id), ['hybrid', 'animation'])
 })
 
-test('resume a frozen browser round containing a film with an unknown runtime', async context => {
+test('resume a frozen browser round containing a film with an unknown runtime', context => {
   context.after(mockSessionStorage())
   const initial = newSession()
   initial.preference = { genres: ['comedy'], familiarity: 'any' }
-  const round = await beginVoting(initial, 0, legacyRound)
+  const round = beginVoting(initial, 0, legacyRound)
   const { metadata: _metadata, ...saved } = { ...round, movies: round.movies.map(movie => ({ ...movie, duration: null })) }
   saveSession(saved)
   assert.deepEqual(loadSession(), saved)

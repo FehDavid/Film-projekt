@@ -444,6 +444,62 @@ test('targeted metadata preview applies the shared ReelDB cooldown before the ne
   assert.equal(count, 1)
 })
 
+test('metadata approval fills 42 gaps in one write, preserves concurrent values and skips a repeat', async t => {
+  const { applyMissingMovieMetadata } = await import('../src/movie-metadata-fill.js')
+  const entries = Array.from({ length: 42 }, (_, i) => {
+    const imdbId = 'tt' + (8000000 + i)
+    return {
+      movieId: 'batch-' + i, imdbId, outcome: 'available', stored: { posterUrl: null, imdbRating: null },
+      proposed: { posterUrl: `https://image.reeldb.io/${imdbId}.jpg`, imdbRating: 7.5 },
+    }
+  })
+  const preview = { version: 1, source: 'ReelDB', entries }
+  await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, genres, familiarity)
+    SELECT 'batch-' || i, 'tt' || (8000000 + i), 'Batch ' || i, 2001, ARRAY['drama'], 'known'
+    FROM generate_series(0, 41) AS i`)
+  t.after(async () => {
+    await owner.query("DELETE FROM film_app.movie_catalog WHERE id LIKE 'batch-%'")
+  })
+  await owner.query(`INSERT INTO film_app.movie_metadata (movie_id, imdb_id, imdb_rating)
+    VALUES ('batch-0', 'tt8000000', 8.1)`)
+  const client = await owner.connect()
+  const query = t.mock.method(client, 'query')
+  client.release()
+  const writes = () => query.mock.calls.filter(call =>
+    /INSERT INTO film_app\.movie_metadata\b/i.test(String(call.arguments[0]))).length
+  assert.deepEqual(await applyMissingMovieMetadata(owner, preview, async rows => {
+    assert.equal(rows.length, 42)
+    assert.deepEqual(rows[0].previous, { posterUrl: null, imdbRating: 8.1 })
+    assert.equal(rows[1].previous, null)
+  }), { written: 42 })
+  assert.equal(writes(), 1)
+  const { rows } = await owner.query(`SELECT poster_url, imdb_rating::float8 AS rating
+    FROM film_app.movie_metadata ORDER BY imdb_id`)
+  assert.deepEqual(rows, entries.map(({ proposed }, i) => ({ poster_url: proposed.posterUrl, rating: i ? 7.5 : 8.1 })))
+  assert.deepEqual(await applyMissingMovieMetadata(owner, preview, async rows => {
+    assert.deepEqual(rows, [])
+  }), { written: 0 })
+  assert.equal(writes(), 1)
+})
+
+test('a partial metadata write rolls back before saving the backup', async t => {
+  const { applyMissingMovieMetadata } = await import('../src/movie-metadata-fill.js')
+  const entries = [['arrival', 'tt2543164'], ['inception', 'tt1375666']].map(([movieId, imdbId]) => ({
+    movieId, imdbId, outcome: 'available', stored: { posterUrl: null, imdbRating: null },
+    proposed: { posterUrl: null, imdbRating: 7.5 },
+  }))
+  await owner.query(`CREATE FUNCTION skip_inception() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RETURN NULL; END $$;
+    CREATE TRIGGER skip_inception BEFORE INSERT ON film_app.movie_metadata
+    FOR EACH ROW WHEN (NEW.movie_id = 'inception') EXECUTE FUNCTION skip_inception()`)
+  t.after(async () => {
+    await owner.query('DROP TRIGGER skip_inception ON film_app.movie_metadata; DROP FUNCTION skip_inception()')
+  })
+  await assert.rejects(applyMissingMovieMetadata(owner, { version: 1, source: 'ReelDB', entries },
+    async () => assert.fail('partial write must not produce a backup')), /metadata row count/i)
+  assert.deepEqual(await requestMetadata(), {})
+})
+
 test('metadata approval rejects a stale catalog identity and a malformed poster', async () => {
   const { previewMissingMovieMetadata, applyMissingMovieMetadata } = await import('../src/movie-metadata-fill.js')
   const preview = await previewMissingMovieMetadata(runtime, ['tt2543164'], apiKey, async () =>
@@ -458,6 +514,11 @@ test('metadata approval rejects a stale catalog identity and a malformed poster'
   } finally {
     await owner.query("UPDATE film_app.movie_catalog SET catalog_active = true WHERE id = 'arrival'")
   }
+  await owner.query("INSERT INTO film_app.movie_metadata (movie_id, imdb_id) VALUES ('arrival', 'tt9999999')")
+  await assert.rejects(applyMissingMovieMetadata(owner, preview, async () => assert.fail('wrong IMDb identity')),
+    /Catalog identity changed/)
+  const { rows } = await owner.query("SELECT imdb_id, poster_url FROM film_app.movie_metadata WHERE movie_id = 'arrival'")
+  assert.deepEqual(rows, [{ imdb_id: 'tt9999999', poster_url: null }])
 })
 
 test('previews the stored rating precision and rejects an unrounded approval', async () => {

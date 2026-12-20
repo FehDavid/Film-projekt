@@ -2,24 +2,19 @@ import { randomBytes, randomInt } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { withTransaction } from './database-transaction.js'
 import { ErrorMonitor } from './error-monitor.js'
-import { letterboxdYears, firstCatalogYear, minimumFeatureMinutes } from '../../shared/movie-catalog-policy.js'
-import type { RoomSnapshot, RoomStage, RoundSnapshot, StartRoomRequest } from '../../shared/rooms.js'
-import { roundSize, selectMovies } from '../../src/catalog.js'
+import { selectFromCatalog } from './catalog-selection.js'
+import type { RoomSnapshot, RoomStage, StartRoomRequest } from '../../shared/rooms.js'
 import { recentMovieLimit } from '../../src/movie-types.js'
-import type { Movie, MovieSelection, Preference } from '../../src/catalog.js'
-import { getResults } from '../../src/results.js'
-import type { Ballot, Vote } from '../../src/results.js'
+import type { MovieSelection, Preference } from '../../src/catalog.js'
+import type { Vote } from '../../src/results.js'
+import { RoomMaintenance } from './room-maintenance.js'
+import { recordVote } from './room-voting.js'
+import { readRoomSnapshot } from './room-snapshot.js'
 import type { MovieMetadataStore } from './movie-metadata.js'
 import { RoomError } from './room-input.js'
 
 type Queryable = Pick<Pool, 'query'>
-type CatalogCandidate = Movie & { imdbId: string }
 type Viewer = NonNullable<RoomSnapshot['viewer']>
-type SnapshotRow = Omit<RoomSnapshot, 'inviteUrl' | 'round' | 'joinCode'> & {
-  joinCode: string | null
-  round: Omit<RoundSnapshot, 'result'> | null
-  ballots: Ballot[] | null
-}
 
 interface LockedRoom {
   id: string
@@ -32,8 +27,6 @@ interface Membership extends Viewer {
   code: string
 }
 
-type DepartingMember = Pick<Membership, 'id' | 'role'> & { hash: string }
-type MaintenanceCandidate = { id: string; roundId: string }
 type RoomMutation = boolean | 'metadata-queued' | 'member-only'
 
 interface RoundEntry {
@@ -42,26 +35,14 @@ interface RoundEntry {
   removed: boolean
 }
 
-interface VoteContext {
-  currentRound: boolean
-  participantId: string | null
-  removed: boolean
-  movies: { movieId: string; vote: Vote | null }[]
-}
-
 const ROOM_CAPACITY = 10
-const MAINTENANCE_BATCH_SIZE = 25
-const RETENTION_MAX_BATCHES = 5
-const RETENTION_BUDGET_MS = 5_000
-
-const classicIds = [...letterboxdYears].filter(([, year]) => year < firstCatalogYear).map(([id]) => id)
 
 function randomJoinCode() {
   return Array.from({ length: 4 }, () => String.fromCharCode(65 + randomInt(26))).join('')
 }
 
 export class Rooms {
-  private presenceCursor: string | null = null
+  private readonly maintenance: RoomMaintenance
 
   constructor(
     private readonly pool: Pool,
@@ -73,7 +54,17 @@ export class Rooms {
       disconnectMember?: (code: string, hash: string) => void
     } = {},
     private readonly generateJoinCode = randomJoinCode,
-  ) {}
+  ) {
+    this.maintenance = new RoomMaintenance(pool, {
+      expireMembers: async (client, room, roundId, members) => {
+        const metadataQueued = await this.applyDepartures(client, room, roundId, members, 'timeout')
+        if (metadataQueued === null) return null
+        return { revision: await this.bumpRevision(client, room.code), metadataQueued }
+      },
+      notifyDepartures: (code, hashes, revision, queued) => this.notifyDepartures(code, hashes, revision, queued),
+      disconnectRoom: code => this.connections.disconnectRoom?.(code),
+    })
+  }
 
   async startSoloRound(requestId: string, preference: Preference, excludeMovieIds: readonly string[] = []): Promise<MovieSelection> {
     const { selection, metadataQueued } = await withTransaction(this.pool, async client => {
@@ -87,7 +78,7 @@ export class Rooms {
       )
       if (previous) return { selection: previous.selection, metadataQueued: false }
 
-      const selection = await this.selectFromCatalog(client, [preference], excludeMovieIds)
+      const selection = await selectFromCatalog(client, [preference], excludeMovieIds)
       await client.query('INSERT INTO film_app.solo_movie_rounds (request_id, selection) VALUES ($1, $2)',
         [requestId, JSON.stringify(selection)])
       const metadataQueued = await this.metadata.enqueue(client, selection.movies.map(movie => movie.id))
@@ -163,9 +154,7 @@ export class Rooms {
       const metadataQueued = await this.applyDepartures(client, room, round?.id, [member], 'leave')
       return { revision: await this.bumpRevision(client, code), metadataQueued }
     })
-    this.connections.disconnectMember?.(code, hash)
-    this.publishChange(code, revision)
-    if (metadataQueued) this.metadata.wake()
+    this.notifyDepartures(code, [hash], revision, Boolean(metadataQueued))
   }
 
   async removeLobbyParticipant(code: string, hash: string, revision: number, participantId: string): Promise<RoomSnapshot> {
@@ -185,8 +174,7 @@ export class Rooms {
       await this.bumpRevision(client, code, true)
       return { departed, snapshot: await this.snapshot(client, code, hash) }
     })
-    this.connections.disconnectMember?.(code, departed.hash)
-    this.publishChange(code, snapshot.revision)
+    this.notifyDepartures(code, [departed.hash], snapshot.revision)
     return snapshot
   }
 
@@ -213,121 +201,8 @@ export class Rooms {
     this.connections.disconnectRoom?.(code)
   }
 
-  async maintain(monitor = new ErrorMonitor()): Promise<boolean> {
-    let overdue: boolean
-    try {
-      await this.maintainPresence(monitor)
-    } finally {
-      overdue = await this.sweepExpired()
-    }
-    return overdue
-  }
-
-  private async sweepExpired(): Promise<boolean> {
-    const deadline = performance.now() + RETENTION_BUDGET_MS
-    for (let batch = 0; batch < RETENTION_MAX_BATCHES && performance.now() < deadline; batch++) {
-      const { expired, soloCount, archivedCount } = await withTransaction(this.pool, async client => {
-        await client.query("SET LOCAL statement_timeout = '1s'; SET LOCAL lock_timeout = '500ms'")
-        const { rows: expired } = await client.query<{ code: string }>(
-          `SELECT code, film_app.purge_room(id) FROM (
-             SELECT id, code FROM film_app.rooms WHERE expires_at <= statement_timestamp()
-             ORDER BY expires_at, id LIMIT $1 FOR UPDATE SKIP LOCKED
-           ) AS expired_rooms`, [MAINTENANCE_BATCH_SIZE],
-        )
-
-        const { rowCount: soloCount } = await client.query(
-          `DELETE FROM film_app.solo_movie_rounds WHERE request_id IN (
-             SELECT request_id FROM film_app.solo_movie_rounds WHERE expires_at <= statement_timestamp()
-             ORDER BY expires_at, request_id LIMIT $1 FOR UPDATE SKIP LOCKED
-           )`, [MAINTENANCE_BATCH_SIZE],
-        )
-        const { rowCount: archivedCount } = await client.query(
-          `SELECT film_app.purge_superseded_round(id) FROM (
-             SELECT archived.id FROM film_app.rounds AS archived
-             JOIN film_app.rooms AS room ON room.id = archived.room_id
-             WHERE archived.superseded_at <= statement_timestamp() - interval '24 hours'
-             ORDER BY archived.superseded_at, archived.id LIMIT $1 FOR UPDATE OF room SKIP LOCKED
-           ) AS expired_rounds`, [MAINTENANCE_BATCH_SIZE],
-        )
-        return { expired, soloCount, archivedCount }
-      })
-      for (const room of expired) this.connections.disconnectRoom?.(room.code)
-      if (expired.length < MAINTENANCE_BATCH_SIZE && soloCount !== MAINTENANCE_BATCH_SIZE &&
-          archivedCount !== MAINTENANCE_BATCH_SIZE) break
-    }
-
-    const { rows: [{ overdue }] } = await this.pool.query<{ overdue: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM film_app.rooms WHERE expires_at < statement_timestamp() - interval '5 minutes')
-         OR EXISTS (SELECT 1 FROM film_app.solo_movie_rounds WHERE expires_at < statement_timestamp() - interval '5 minutes')
-         OR EXISTS (SELECT 1 FROM film_app.rounds WHERE superseded_at < statement_timestamp() - interval '24 hours 5 minutes')
-         AS overdue`,
-    )
-    return overdue
-  }
-
-  private async maintainPresence(monitor: ErrorMonitor): Promise<void> {
-    // Start after the previous batch, wrapping around even if every attempt failed.
-    const { rows } = await this.pool.query<MaintenanceCandidate>(
-      `WITH stale_rooms AS MATERIALIZED (
-         SELECT DISTINCT member.room_id FROM film_app.participants AS member
-         WHERE member.left_at IS NULL AND member.last_seen_at <= now() - interval '5 minutes'
-       )
-       SELECT room.id, round.id AS "roundId"
-       FROM film_app.rooms AS room
-       JOIN stale_rooms ON stale_rooms.room_id = room.id
-       JOIN film_app.rounds AS round ON round.room_id = room.id AND round.superseded_at IS NULL
-       CROSS JOIN LATERAL (
-         SELECT count(*) AS total FROM film_app.round_movies WHERE round_id = round.id
-       ) AS candidates
-       CROSS JOIN LATERAL (
-         SELECT bool_or(NOT ballot.completed) AS unfinished,
-           bool_or(member.left_at IS NULL AND member.last_seen_at <= now() - interval '5 minutes'
-             AND (member.role = 'host' OR NOT ballot.completed)) AS departed
-         FROM film_app.round_participants AS entry
-         JOIN film_app.participants AS member ON member.id = entry.participant_id
-         CROSS JOIN LATERAL (
-           SELECT candidates.total > 0 AND count(*) = candidates.total AS completed
-           FROM film_app.round_votes WHERE round_id = round.id AND participant_id = entry.participant_id
-         ) AS ballot
-         WHERE entry.round_id = round.id AND entry.removed_at IS NULL
-       ) AS roster
-       WHERE room.stage IN ('genres', 'movies') AND room.expires_at > now()
-         AND roster.unfinished AND roster.departed
-       ORDER BY (room.id <= $1::uuid), room.id LIMIT $2`, [this.presenceCursor, MAINTENANCE_BATCH_SIZE],
-    )
-    this.presenceCursor = rows.at(-1)?.id ?? null
-    for (const candidate of rows) {
-      try {
-        const update = await this.maintainRoom(candidate)
-        if (!update) continue
-        const { code, departed, revision, metadataQueued } = update
-        for (const member of departed) this.connections.disconnectMember?.(code, member.hash)
-        this.publishChange(code, revision)
-        if (metadataQueued) this.metadata.wake()
-      } catch {
-        monitor.reportRoomFailure(candidate.id)
-      }
-    }
-  }
-
-  private async maintainRoom({ id, roundId }: MaintenanceCandidate) {
-    return withTransaction(this.pool, async client => {
-      const { rows: [room] } = await client.query<Pick<LockedRoom, 'id' | 'stage'> & { code: string }>(
-        `SELECT id, code, stage FROM film_app.rooms
-         WHERE id = $1 AND stage IN ('genres', 'movies') AND expires_at > clock_timestamp()
-         FOR UPDATE SKIP LOCKED`, [id],
-      )
-      if (!room) return
-
-      // Recheck the selected round and heartbeat in a fresh statement under the room lock.
-      await client.query("SET LOCAL lock_timeout = '500ms'")
-      const departed = await this.departedMembers(client, roundId)
-      if (!departed.length) return
-      const metadataQueued = await this.applyDepartures(client, room, roundId, departed, 'timeout')
-      if (metadataQueued === null) return
-      const revision = await this.bumpRevision(client, room.code)
-      return { code: room.code, departed, revision, metadataQueued }
-    })
+  maintain(monitor = new ErrorMonitor()): Promise<boolean> {
+    return this.maintenance.run(monitor)
   }
 
   async resolveJoinCode(joinCode: string): Promise<string> {
@@ -467,23 +342,7 @@ export class Rooms {
   submitVote(code: string, hash: string, roundId: string, movieId: string, vote: Vote): Promise<RoomSnapshot> {
     return this.mutate(code, hash, async (client) => {
       const room = await this.lockRoom(client, code)
-      // Read after acquiring the lock so a queued request sees the preceding commit.
-      const { participantId, movies } = await this.readVoteContext(client, room, hash, roundId)
-      const movie = movies.find(candidate => candidate.movieId === movieId)
-      if (!movie) throw new RoomError('MOVIE_NOT_IN_ROUND')
-      if (movie.vote === vote) return false
-      if (movie.vote !== null) throw new RoomError('VOTE_CONFLICT')
-      if (movies.find(candidate => candidate.vote === null) !== movie) {
-        throw new RoomError('VOTE_OUT_OF_ORDER')
-      }
-
-      await client.query(
-        `INSERT INTO film_app.round_votes (round_id, participant_id, movie_id, vote)
-         VALUES ($1, $2, $3, $4)`,
-        [roundId, participantId, movie.movieId, vote],
-      )
-      // Only finishing the ballot changes another player's view.
-      return movies.some(candidate => candidate !== movie && candidate.vote === null) ? 'member-only' : true
+      return recordVote(client, room, hash, roundId, movieId, vote)
     })
   }
 
@@ -526,37 +385,6 @@ export class Rooms {
     })
   }
 
-  private async readVoteContext(client: PoolClient, room: LockedRoom, hash: string, roundId: string) {
-    const { rows: [context] } = await client.query<VoteContext>(
-      `SELECT round.id IS NOT NULL AS "currentRound", entry.participant_id AS "participantId",
-         entry.removed_at IS NOT NULL AS removed,
-         COALESCE((
-           SELECT json_agg(json_build_object('movieId', candidate.movie_id, 'vote', ballot.vote)
-             ORDER BY candidate.position)
-           FROM film_app.round_movies AS candidate
-           LEFT JOIN film_app.round_votes AS ballot
-             ON ballot.round_id = candidate.round_id AND ballot.movie_id = candidate.movie_id
-               AND ballot.participant_id = entry.participant_id
-           WHERE candidate.round_id = entry.round_id
-         ), '[]'::json) AS movies
-       FROM film_app.participants AS member
-       JOIN film_app.rooms AS room ON room.id = member.room_id
-       LEFT JOIN film_app.rounds AS round
-         ON round.room_id = room.id AND round.id = $3 AND round.superseded_at IS NULL
-       LEFT JOIN film_app.round_participants AS entry
-         ON entry.round_id = round.id AND entry.participant_id = member.id
-       WHERE room.id = $1 AND member.token_hash = $2 AND member.left_at IS NULL
-         AND room.expires_at > clock_timestamp()`,
-      [room.id, hash, roundId],
-    )
-    if (!context) throw new RoomError('AUTH_REQUIRED')
-    if (!context.currentRound) throw new RoomError('ROOM_CHANGED')
-    if (room.stage !== 'movies') throw new RoomError('VOTING_NOT_OPEN')
-    if (!context.participantId) throw new RoomError('AUTH_REQUIRED')
-    if (context.removed) throw new RoomError('PARTICIPANT_REMOVED')
-    return { participantId: context.participantId, movies: context.movies }
-  }
-
   private async requireCurrentRound(client: PoolClient, room: LockedRoom, roundId: string): Promise<void> {
     const { rowCount } = await client.query(
       'SELECT 1 FROM film_app.rounds WHERE room_id = $1 AND id = $2 AND superseded_at IS NULL',
@@ -578,23 +406,10 @@ export class Rooms {
     return finished
   }
 
-  private async departedMembers(client: PoolClient, roundId: string): Promise<DepartingMember[]> {
-    // Lock each stale participant so a concurrent heartbeat is rechecked before departure.
-    const { rows } = await client.query<DepartingMember>(
-      `SELECT member.id, member.role, member.token_hash AS hash
-       FROM film_app.round_participants AS entry
-       JOIN film_app.participants AS member ON member.id = entry.participant_id
-       JOIN film_app.rounds AS round ON round.id = entry.round_id AND round.superseded_at IS NULL
-       CROSS JOIN LATERAL (SELECT count(*) AS total FROM film_app.round_movies WHERE round_id = $1) AS candidates
-       CROSS JOIN LATERAL (
-         SELECT count(*) AS total FROM film_app.round_votes WHERE round_id = $1 AND participant_id = member.id
-       ) AS ballot
-       WHERE entry.round_id = $1 AND entry.removed_at IS NULL AND member.left_at IS NULL
-         AND member.last_seen_at <= statement_timestamp() - interval '5 minutes'
-         AND (member.role = 'host' OR candidates.total = 0 OR ballot.total < candidates.total)
-       ORDER BY member.id FOR UPDATE OF member`, [roundId],
-    )
-    return rows
+  private notifyDepartures(code: string, hashes: string[], revision: number, metadataQueued = false) {
+    for (const hash of hashes) this.connections.disconnectMember?.(code, hash)
+    this.publishChange(code, revision)
+    if (metadataQueued) this.metadata.wake()
   }
 
   private async applyDepartures(
@@ -671,7 +486,7 @@ export class Rooms {
        ORDER BY r.superseded_at DESC, r.id, m.position LIMIT $2`,
       [roomId, recentMovieLimit],
     )
-    const { movies, expanded } = await this.selectFromCatalog(client, preferences, recent.map(m => m.movieId))
+    const { movies, expanded } = await selectFromCatalog(client, preferences, recent.map(m => m.movieId))
     await client.query(
       `INSERT INTO film_app.round_movies (round_id, position, movie_id, movie)
        SELECT $1, position::int, movie ->> 'id', movie
@@ -684,144 +499,8 @@ export class Rooms {
     return metadataQueued
   }
 
-  private async selectFromCatalog(
-    db: Queryable,
-    preferences: Preference[],
-    excludeMovieIds: readonly string[] = [],
-  ): Promise<MovieSelection> {
-    const complete = `FROM film_app.movie_catalog c
-      JOIN film_app.movie_metadata m ON m.movie_id = c.id AND m.imdb_id = c.imdb_id
-      WHERE c.catalog_active AND (c.year >= $1 OR c.imdb_id = ANY($2::text[])) AND c.duration >= $3
-        AND c.title ~ '[^[:space:]]' AND c.synopsis ~ '[^[:space:]]'
-        AND length(c.imdb_id) <= 64 AND m.poster_url IS NOT NULL AND m.imdb_rating BETWEEN 1 AND 10`
-    const args = [firstCatalogYear, classicIds, minimumFeatureMinutes]
-    const candidates = `SELECT c.id, c.imdb_id AS "imdbId",
-      c.title, c.year, c.duration, c.genres, c.familiarity, '' AS synopsis ${complete}`
-    const requested = [...new Set(preferences.flatMap(p => p.genres))]
-    const offset = randomInt(2 ** 30)
-    const select = async (byGenre: boolean) => {
-      const { rows } = await db.query<CatalogCandidate>(
-        `${candidates}${byGenre ? ' AND c.genres && $4::text[]' : ''} ORDER BY c.id`,
-        byGenre ? [...args, requested] : args,
-      )
-      return selectMovies(preferences, offset, rows, excludeMovieIds)
-    }
-    // The picker only uses unrelated genres after exhausting eligible matches.
-    // Rerun with the same offset when exclusions leave too few matching films.
-    let selection = await select(requested.length > 0)
-    if (requested.length && selection.movies.length < roundSize) selection = await select(false)
-    if (selection.movies.length !== roundSize) throw new RoomError('NOT_ENOUGH_MOVIES')
-
-    const { rows: details } = await db.query<{ id: string; synopsis: string }>(
-      `SELECT c.id, c.synopsis ${complete} AND c.id = ANY($4::text[])`,
-      [...args, selection.movies.map(movie => movie.id)],
-    )
-    if (details.length !== roundSize) throw new RoomError('NOT_ENOUGH_MOVIES')
-    const descriptions = new Map(details.map(movie => [movie.id, movie.synopsis]))
-    for (const movie of selection.movies) movie.synopsis = descriptions.get(movie.id)!
-    return selection
-  }
-
-  private async snapshot(db: Queryable, code: string, hash: string | null): Promise<RoomSnapshot> {
-    const { rows: [row] } = await db.query<SnapshotRow>(
-      `SELECT room.code, room.join_code AS "joinCode", room.stage, room.revision,
-         COALESCE(roster.participants, '[]'::json) AS participants,
-         CASE WHEN viewer.id IS NOT NULL THEN json_build_object(
-           'id', viewer.id, 'nickname', viewer.nickname, 'role', viewer.role
-         ) END AS viewer,
-         round.id AS "roundId",
-         CASE WHEN round_viewer.participant_id IS NOT NULL THEN json_build_object(
-           'participants', COALESCE(round_roster.participants, '[]'::json),
-           'myPreference', CASE WHEN round_viewer.removed_at IS NULL AND round_viewer.genres IS NOT NULL THEN
-             json_build_object('genres', round_viewer.genres, 'familiarity', round_viewer.familiarity)
-           END,
-           'movies', COALESCE(movie_list.movies, '[]'::jsonb),
-           'expanded', round.expanded AND round_viewer.removed_at IS NULL,
-           'viewerRemoved', round_viewer.removed_at IS NOT NULL,
-           'voting', CASE WHEN room.stage = 'movies' AND round_viewer.removed_at IS NULL THEN
-             json_build_object('nextMovieId', movie_list.next_movie_id,
-               'completed', round_roster.completed, 'total', round_roster.total)
-           END
-         ) END AS round,
-         ballot_list.ballots
-       FROM film_app.rooms AS room
-       LEFT JOIN film_app.participants AS viewer
-         ON viewer.room_id = room.id AND viewer.token_hash = $2 AND viewer.left_at IS NULL
-       LEFT JOIN film_app.rounds AS round
-         ON round.room_id = room.id AND round.superseded_at IS NULL AND viewer.id IS NOT NULL
-       LEFT JOIN film_app.round_participants AS round_viewer
-         ON round_viewer.round_id = round.id AND round_viewer.participant_id = viewer.id
-       LEFT JOIN LATERAL (
-         SELECT json_agg(json_build_object(
-           'id', member.id, 'nickname', member.nickname, 'role', member.role
-         ) ORDER BY (member.role = 'host') DESC, member.joined_at, member.id) AS participants
-         FROM film_app.participants AS member
-         WHERE member.room_id = room.id AND member.nickname IS NOT NULL AND member.left_at IS NULL
-           AND viewer.id IS NOT NULL AND round_viewer.removed_at IS NULL
-       ) AS roster ON true
-       LEFT JOIN LATERAL (
-         SELECT jsonb_agg(candidate.movie ORDER BY candidate.position) AS movies,
-           (array_agg(candidate.movie_id ORDER BY candidate.position)
-             FILTER (WHERE ballot.movie_id IS NULL))[1] AS next_movie_id,
-           count(*) AS movie_count
-         FROM film_app.round_movies AS candidate
-         LEFT JOIN film_app.round_votes AS ballot
-           ON ballot.round_id = candidate.round_id AND ballot.movie_id = candidate.movie_id
-             AND ballot.participant_id = round_viewer.participant_id
-         WHERE candidate.round_id = round.id AND room.stage = 'movies'
-           AND round_viewer.participant_id IS NOT NULL AND round_viewer.removed_at IS NULL
-       ) AS movie_list ON true
-       LEFT JOIN LATERAL (
-         SELECT json_agg(json_build_object(
-           'id', member.id, 'nickname', member.nickname, 'role', member.role,
-           'submitted', entry.genres IS NOT NULL, 'removed', entry.removed_at IS NOT NULL,
-           'voteCompleted', ballot.completed
-         ) ORDER BY (member.role = 'host') DESC, member.joined_at, member.id) AS participants,
-           count(*) FILTER (WHERE ballot.completed)::int AS completed,
-           count(*) FILTER (WHERE entry.removed_at IS NULL)::int AS total
-         FROM film_app.round_participants AS entry
-         JOIN film_app.participants AS member ON member.id = entry.participant_id
-         LEFT JOIN LATERAL (
-           SELECT movie_list.movie_count > 0 AND count(*) = movie_list.movie_count AS completed
-           FROM film_app.round_votes AS vote
-           WHERE vote.round_id = entry.round_id AND vote.participant_id = entry.participant_id
-             AND entry.removed_at IS NULL AND room.stage = 'movies'
-         ) AS ballot ON true
-         WHERE entry.round_id = round.id
-           AND round_viewer.participant_id IS NOT NULL AND round_viewer.removed_at IS NULL
-       ) AS round_roster ON true
-       LEFT JOIN LATERAL (
-         SELECT json_agg(json_build_object('name', entry.nickname, 'votes', entry.votes)
-           ORDER BY (entry.role = 'host') DESC, entry.joined_at, entry.id) AS ballots
-         FROM (
-           SELECT member.id, member.nickname, member.role, member.joined_at,
-             json_object_agg(ballot.movie_id, ballot.vote) AS votes
-           FROM film_app.round_participants AS voter
-           JOIN film_app.participants AS member ON member.id = voter.participant_id
-           JOIN film_app.round_votes AS ballot
-             ON ballot.round_id = voter.round_id AND ballot.participant_id = voter.participant_id
-           WHERE voter.round_id = round.id AND voter.removed_at IS NULL
-             AND round_roster.total > 0 AND round_roster.completed = round_roster.total
-           GROUP BY member.id
-         ) AS entry
-       ) AS ballot_list ON true
-       WHERE room.code = $1 AND room.expires_at > clock_timestamp()`,
-      [code, hash],
-    )
-    if (!row) throw new RoomError('ROOM_NOT_FOUND')
-    const { round, ballots, joinCode, ...room } = row
-    if (hash !== null && !room.viewer) throw new RoomError('AUTH_REQUIRED')
-
-    const invite = new URL('/', this.publicOrigin)
-    invite.searchParams.set('room', room.code)
-    const metadata = round?.movies.length ? await this.metadata.list(round.movies.map(movie => movie.id), db) : undefined
-    return {
-      ...room,
-      ...(room.viewer?.role === 'host' && joinCode ? { joinCode } : {}),
-      round: round && { ...round, ...(metadata && Object.keys(metadata).length ? { metadata } : {}),
-        result: ballots === null ? null : getResults(round.movies, ballots) },
-      inviteUrl: invite.toString(),
-    }
+  private snapshot(db: Queryable, code: string, hash: string | null): Promise<RoomSnapshot> {
+    return readRoomSnapshot(db, code, hash, this.publicOrigin, this.metadata)
   }
 
   private async lockRoom(client: PoolClient, code: string): Promise<LockedRoom> {

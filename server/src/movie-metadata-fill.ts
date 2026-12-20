@@ -161,6 +161,7 @@ export async function applyMissingMovieMetadata(
     await db.query('LOCK TABLE film_app.movie_catalog, film_app.movie_metadata IN SHARE ROW EXCLUSIVE MODE')
     const current = await readTargets(db, proposals.map(({ imdbId }) => imdbId))
     const backup: MetadataBackup[] = []
+    const changes: typeof proposals = []
     for (const proposal of proposals) {
       const { movieId, imdbId } = proposal
       const row = current.get(imdbId)
@@ -173,13 +174,20 @@ export async function applyMissingMovieMetadata(
       if (posterUrl === null && imdbRating === null) continue
       const previous = row.updatedAt ? { posterUrl: row.posterUrl, imdbRating: row.imdbRating } : null
       backup.push({ movieId, imdbId, previous, updatedAt: row.updatedAt })
-      await db.query(`INSERT INTO film_app.movie_metadata AS saved (movie_id, imdb_id, poster_url, imdb_rating)
-        VALUES ($1, $2, $3, $4)
+      changes.push({ movieId, imdbId, posterUrl, imdbRating })
+    }
+    if (changes.length) {
+      const result = await db.query(`INSERT INTO film_app.movie_metadata AS saved (movie_id, imdb_id, poster_url, imdb_rating)
+        SELECT "movieId", "imdbId", "posterUrl", "imdbRating"
+        FROM jsonb_to_recordset($1::jsonb) AS r("movieId" text, "imdbId" text, "posterUrl" text, "imdbRating" numeric)
         ON CONFLICT (movie_id) DO UPDATE SET
           poster_url = COALESCE(saved.poster_url, EXCLUDED.poster_url),
           imdb_rating = COALESCE(saved.imdb_rating, EXCLUDED.imdb_rating),
           updated_at = clock_timestamp()
-        WHERE saved.imdb_id = EXCLUDED.imdb_id`, [movieId, imdbId, posterUrl, imdbRating])
+        WHERE saved.imdb_id = EXCLUDED.imdb_id`, [JSON.stringify(changes)])
+      if (result.rowCount !== changes.length) {
+        throw new MovieMetadataFillError('Unexpected metadata row count. Create a fresh preview.')
+      }
     }
     await saveBackup(backup)
     return { written: backup.length }

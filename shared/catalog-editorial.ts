@@ -1,6 +1,6 @@
 import type { Genre } from '../src/movie-types.js'
 
-export interface CatalogOverride {
+interface CatalogOverride {
   title?: string
   year?: number
   duration?: number

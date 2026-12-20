@@ -16,9 +16,11 @@ A Render a GitHubról tölti le a Filmest kódját, az alkalmazás pedig a megl�
    ORDER BY filename;
    ```
 
-   A kiadandó verzió `server/migrations` mappájában lévő összes migráció szerepeljen a listában. Ebben a verzióban a legutóbbi a `015_catalog_active_membership.sql`. Ha függő migráció van, készíts mentést, ellenőrizd, hogy a helyi `server/.env` adatbázis-URL-jei ehhez a projekthez tartoznak, majd a kiadandó kódból futtasd a `npm.cmd run db:migrate` parancsot a projekt gyökerében. Várd meg az `Az adatbázis migrációja kész.` üzenetet. Már működő Render-szolgáltatásnál ezt a GitHubra feltöltés előtt végezd el, mert a `main` frissítése automatikus telepítést indít. [Supabase-mentés](https://supabase.com/docs/guides/platform/backups) · [Migrációs fájlok](../server/migrations)
+   A kiadandó verzió `server/migrations` mappájában lévő összes migráció szerepeljen a listában. Ebben a verzióban a legutóbbi a `016_room_join_code.sql`. Ha függő migráció van, készíts mentést, ellenőrizd, hogy a helyi `server/.env` adatbázis-URL-jei ehhez a projekthez tartoznak, majd a kiadandó kódból futtasd a `npm.cmd run db:migrate` parancsot a projekt gyökerében. Várd meg az `Az adatbázis migrációja kész.` üzenetet. Már működő Render-szolgáltatásnál ezt a GitHubra feltöltés előtt végezd el, mert a `main` frissítése automatikus telepítést indít. [Supabase-mentés](https://supabase.com/docs/guides/platform/backups) · [Migrációs fájlok](../server/migrations)
 
 A nyilvános kiadás előtt ellenőrizd a ReelDB-kulcsodhoz tartozó feltételeket a mentett poszterhivatkozások, pontszámok és a forrásszöveg alapján készült leírások közzétételére. A Filmest a már mentett adatokat kulcs nélkül is megjeleníti. A `REELDB_API_KEY` opcionális a Renderen. A teljes katalógus előtöltése és az AI-leírások tömeges feldolgozása a helyi szerveren futtatható. [ReelDB dokumentáció](https://reeldb.io/)
+
+A decemberi kiadás 4991 poszterének címe az `image.tmdb.org` kiszolgálóra mutat. A [TMDB forrásmegjelölési útmutatója](https://developer.themoviedb.org/docs/faq) az API használatához logót és nyilatkozatot ír elő. A ReelDB-n keresztül kapott képcímekre vonatkozó feltételeket a közzététel előtt külön tisztázd. A projektben megvan a [TMDB-logó](../public/tmdb-logo.svg), a felület jelenleg nem jeleníti meg.
 
 ### 2. Csatlakoztasd a GitHub-repót a Renderhez
 
@@ -29,7 +31,7 @@ A nyilvános kiadás előtt ellenőrizd a ReelDB-kulcsodhoz tartozó feltételek
 
 A **Hobby** a munkaterület, a **Free** a `filmest` szolgáltatás csomagja. A **Billing → Monthly Included Usage** résznél követheted a kereteket. Fizetési mód nélküli munkaterületen a forgalmi keret túllépése szünetelteti a szolgáltatást, a buildkereté pedig az új buildeket. [Render Billing](https://dashboard.render.com/billing) · [Render számlázási GYIK](https://render.com/docs/faq#all-of-my-services-run-on-free-instances-can-i-still-be-billed)
 
-### 3. Töltsd ki a négy mezőt és indítsd el a kiadást
+### 3. Töltsd ki a két mezőt és indítsd el a kiadást
 
 A VS Code-ban nyisd meg a **Terminal → New Terminal** menüpontot, és PowerShellben generálj egy munkamenetkulcsot:
 
@@ -43,19 +45,19 @@ Az első Blueprint-telepítés űrlapján add meg a következő változókat:
 | --- | --- |
 | `DATABASE_URL` | A helyi `server/.env` fájl `DATABASE_URL=` sorában az `=` utáni teljes érték, a külső idézőjelek nélkül. A Supabase Session pooler címe a `5432` portot, a felhasználónév a `film_app_runtime.<projektazonosító>` alakot használja. |
 | `ROOM_SESSION_SECRET` | A terminálban generált 64 hexadecimális karakter. Ugyanezt az értéket használd a következő telepítéseknél is. |
-| `VITE_PRIVACY_OPERATOR_NAME` | Az üzemeltető nyilvánosan megjeleníthető neve. |
-| `VITE_PRIVACY_CONTACT_EMAIL` | A látogatóknak szóló nyilvános kapcsolattartási e-mail-cím. |
+
+A jelenlegi felület nem olvassa a `VITE_PRIVACY_OPERATOR_NAME` és a `VITE_PRIVACY_CONTACT_EMAIL` változókat. Ezek beállításával az üzemeltető adatai nem jelennek meg az oldalon. A Blueprint egyik értéket sem kéri.
 
 A `server/.env` fájl és az adminisztrátori `MIGRATION_DATABASE_URL` maradjon a gépeden. A Blueprint beállítja a build- és indítási parancsot, valamint a CA-tanúsítvány útvonalát. A `PUBLIC_ORIGIN` alapértelmezésben a Render által kiosztott HTTPS-cím. [A Blueprint változói](https://render.com/docs/blueprint-spec#prompting-for-secret-values)
 
-Új szolgáltatásnál kattints a **Deploy Blueprint** gombra. Egyes felületeken a gomb neve **Apply**. Meglévő szolgáltatásnál a **filmest → Environment** oldalon állítsd be a mezőket, majd kattints a **Save, rebuild, and deploy** gombra. A két `VITE_` érték az új helyre kerülő adatkezelési tájékoztatóhoz használható. [Első Blueprint-telepítés](https://render.com/tutorials/firstdeploy/deploy-once-dashboard-or-mcp) · [Render Environment beállítások](https://render.com/docs/configure-environment-variables#in-the-render-dashboard)
+Új szolgáltatásnál kattints a **Deploy Blueprint** gombra. Egyes felületeken a gomb neve **Apply**. Meglévő szolgáltatásnál a **filmest → Environment** oldalon állítsd be a mezőket, majd kattints a **Save, rebuild, and deploy** gombra. [Első Blueprint-telepítés](https://render.com/tutorials/firstdeploy/deploy-once-dashboard-or-mcp) · [Render Environment beállítások](https://render.com/docs/configure-environment-variables#in-the-render-dashboard)
 
 A megosztási előnézethez a Renderen futó szerver a `PUBLIC_ORIGIN`, ennek hiányában a `RENDER_EXTERNAL_URL` alapján állítja be a kép teljes HTTPS-címét. A szobameghívó megőrzi a szobakódot. A kép címe minden szobában ugyanaz.
 
 ### 4. Keresd meg a nyilvános linket és próbáld ki
 
 1. A telepítés folyamatjelzőjén nyisd meg a `filmest` szolgáltatást. A **Deploys** fülön várd meg, amíg a legfrissebb telepítés állapota **Live**. A megosztható `https://…onrender.com` címet a szolgáltatás fejlécéből másold ki. [A kiadás és a nyilvános cím helye](https://render.com/tutorials/firstdeploy/deploy-once-dashboard-or-mcp#where-to-check-the-deploy)
-2. Nyisd meg a címet, majd írd a végére a `/readyz` útvonalat. A várt válasz `200`, a törzs `{"status":"ok"}`. Ha az adatkezelési tájékoztató megkapta az új helyét, ellenőrizd benne az üzemeltető nevét és e-mail-címét.
+2. Nyisd meg a címet, majd írd a végére a `/readyz` útvonalat. A várt válasz `200`, a törzs `{"status":"ok"}`.
 3. Számítógépen a **Társasággal filmezünk** módban hozz létre próbaszobát. A **Másolás** gombbal kimásolt meghívót nyisd meg mobilnetes telefonon, iPhone-on Safariban. Válasszatok műfajt, szavazzatok, majd szavazás közben frissítsd az egyik oldalt. A korábbi szavazat maradjon meg, és a végén mindkét eszközön ugyanazok az ajánlott filmek jelenjenek meg.
 4. A böngésző fejlesztői eszközeiben a **Network → WS** alatt keresd a `/socket.io/` kapcsolatot. A sikeres WebSocket-kérés státusza `101`. A HTTP polling kézfogásához nyisd meg a saját cím végén a `/socket.io/?EIO=4&transport=polling` útvonalat. A válasz `0{` karakterekkel kezdődik. A teljes szobafrissítést külön próbáld ki WebSocket nélküli tesztklienssel is. [WebSocket a Renderen](https://render.com/docs/websocket)
 5. Zárd be a tesztlapokat, állítsd le az esetleges külső állapotpróbákat, és hagyd az oldalt forgalom nélkül legalább 15 percig. Ezután nyisd meg újra a meghívót. A Free szolgáltatás ébredése nagyjából egy percig tarthat. Ellenőrizd, hogy ismét lehet csatlakozni, és a `/readyz` `200` választ ad. Az általános megosztáshoz a főoldal HTTPS-címét használd. [Render Free és az ébredés](https://render.com/docs/free#spinning-down-on-idle)
@@ -66,7 +68,6 @@ A megosztási előnézethez a Renderen futó szerver a `PUBLIC_ORIGIN`, ennek hi
 | --- | --- |
 | **Build failed** | **filmest → Deploys → a sikertelen kiadás sora**. Itt találod a buildnaplót és a kiadott commitot. |
 | Az alkalmazás induláskor leáll, vagy a `/readyz` tartósan `503` | **filmest → Logs**. Ellenőrizd a **filmest → Environment** oldalon a `DATABASE_URL`-t, a Supabase-projekt aktív állapotát és az alkalmazott migrációkat. |
-| Hiányzik az üzemeltető neve vagy e-mail-címe | **filmest → Environment**. Ellenőrizd mindkét `VITE_PRIVACY_` mezőt, majd válaszd a **Save, rebuild, and deploy** lehetőséget. |
 
 ## Saját szerver Caddyval
 

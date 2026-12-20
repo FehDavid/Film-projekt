@@ -37,7 +37,7 @@ A várószobában a házigazda az **Eltávolítás** gombbal és megerősítéss
 
 ## A magyar filmes katalógus betöltése
 
-Az [5000 filmes bővítés ütemterve és állapota](docs/katalogus-5000/README.md) külön követhető. A bővítéshez az ott leírt folyamatot használd. Az alábbi teljes frissítés azonnal megváltoztathatja az aktív kínálatot.
+Az [általános katalóguscél](shared/movie-catalog-policy.ts) 5000 aktív film. A [decemberi kiadás](docs/katalogus-5000/README.md) 4991 aktív filmet tartalmaz. A bővítéshez az ott leírt folyamatot használd. Az alábbi teljes frissítés azonnal megváltoztathatja az aktív kínálatot.
 
 1. Futtasd az `npm.cmd run db:migrate` parancsot a katalógustáblák létrehozásához.
 2. Mentsd el a Wikidata-exportot egy ideiglenes fájlba. A próbaimport olvasási joggal összeveti az exportot a jelenlegi katalógussal. A mentett előnézetben láthatók az új és archiválandó címek, a meglévő mezők javításai és a műfaji lefedettség. [Wikidata adatexport](https://www.wikidata.org/wiki/Help:Data_access)
@@ -47,13 +47,13 @@ Az [5000 filmes bővítés ütemterve és állapota](docs/katalogus-5000/README.
    npm.cmd run movies:catalog:import -- --dry-run --output $catalogExport
    ```
 
-3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A frissítés 2 000 egyedi IMDb-azonosítót, műfajonként legalább 150 filmet és mindkét ismertségi csoportot ellenőrzi. A megtartott filmek aktuális leírásait megőrzi. A cserék egyetlen tranzakcióban kerülnek a katalógusba. A korábban elmentett próbaimporthoz készíts új előnézetet a `--dry-run --input $catalogExport --output` kapcsolókkal és új kimeneti fájllal.
+3. Töltsd be az elmentett exportot az `npm.cmd run movies:catalog:import -- --input $catalogExport` paranccsal. A teljes frissítés 5000 egyedi IMDb-azonosítót, műfajonként legalább 150 filmet és mindkét ismertségi csoportot ellenőrzi. A megtartott filmek aktuális leírásait megőrzi. A cserék egyetlen tranzakcióban kerülnek a katalógusba. A korábban elmentett próbaimporthoz készíts új előnézetet a `--dry-run --input $catalogExport --output` kapcsolókkal és új kimeneti fájllal.
 
 A `--dry-run --add-count 42 --output <előnézet.json>` egy 42 új IMDb-azonosítós bővítést készít elő, nulla archiválással és visszaaktiválással. Az alkalmazáshoz add meg a mentett előnézetet `--input <előnézet.json>` kapcsolóval. A parancs abból olvassa a bővítés darabszámát és ellenőrzi az áttekintett változásokat. A régi formátumszűréssel készült v4 exportokhoz friss Wikidata-lekérés szükséges.
 
 Az új körök az 1990-től megjelent, legalább 60 perces, önálló filmek közül válogatnak. A teljesen animációs filmekhez válaszd ki az Animáció műfajt. Az igazolt élőszereplős–animációs hibridek más műfajuk alapján is bekerülhetnek. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek a `shared/catalog-exclusions.ts` fájlban szerepelnek. Az ellenőrzött adatjavításokat és a formátum miatt félretett címeket a `shared/catalog-editorial.ts` tartalmazza.
 
-Az ellenőrzött katalógusjavításokat az `npm.cmd run movies:catalog:repair -- --dry-run --output <előnézet.json>` paranccsal lehet előnézni. A 015-ös migráció után az `npm.cmd run movies:catalog:repair -- --input <előnézet.json> --backup <mentés.json>` alkalmazza a változásokat, és megőrzi az érintett mezők korábbi értékeit. A félretett filmek adatai tárolva maradnak. A 2 000 címre vonatkozó cél az aktív válogatásra érvényes.
+Az ellenőrzött katalógusjavításokat az `npm.cmd run movies:catalog:repair -- --dry-run --output <előnézet.json>` paranccsal lehet előnézni. A 015-ös migráció után az `npm.cmd run movies:catalog:repair -- --input <előnézet.json> --backup <mentés.json>` alkalmazza a változásokat, és megőrzi az érintett mezők korábbi értékeit. A félretett filmek adatai tárolva maradnak.
 
 A **Get API key** gombbal igényelt ReelDB-kulcsot a helyi `server/.env` fájlban add meg `REELDB_API_KEY` néven. A 007-es migráció alkalmazása után a szerver a katalógus hiányzó adatait háttérben tölti be. A szavazási körök címei elsőbbséget kapnak, a már eltárolt poszterlinkeket és IMDb-pontszámokat pedig a kör adataival együtt küldi el a szerver. [ReelDB](https://reeldb.io/)
 
@@ -84,6 +84,10 @@ A `GEMINI_API_KEY` megadása esetén a generálás érvényes Gemini-beállítá
 3. Ugyanazon a Wi-Fi-hálózaton nyisd meg a `PUBLIC_ORIGIN` címét mindkét eszközön. Az egyiken hozz létre szobát és mentsd a házigazda becenevét. A másikon lépj be a szobakóddal és a vendég becenevével. Ellenőrizd, hogy mindkét eszközön azonos a névsor.
 4. Indítsd el a kört. Az utolsó preferencia után mindkét eszközön megjelenik az első film. Öt szavazat után frissítve a hatodik kártya jelenik meg. Amikor mindenki befejezte, mindkét eszköz ugyanazt a legfeljebb három ajánlott filmet és a szavazatok részleteit mutatja.
 5. Ellenőrizd külön a **Kód másolása** és a **Link másolása** gombot. Ha a böngésző letiltja a másolást, a kijelölt szöveget kézzel is kimásolhatod.
+
+## Automatikus ellenőrzés
+
+A projekt gyökerében az `npm.cmd run test:all` sorosan lefuttatja a TypeScript-teszteket, majd a Python-teszteket. Node.js 24 és Python 3 szükséges. Windows alatt a `python`, más rendszereken a `python3` parancsot használja. A [mentett katalógusokat](docs/optimalizalas/README.md#automatikus-ellenőrzés) a futtató automatikusan felismeri. Hiányukban a kiadáshoz kötött próbák száma a `skipped` sorban látható. A típusellenőrzést és a buildet az `npm.cmd run build` indítja.
 
 Az automatikus szobatesztek az `npm.cmd run test:rooms`, a biztonsági tesztek az `npm.cmd run test:security`, a rangsorolási tesztek az `npm.cmd run test:results`, a katalógusimport és a filmadatok tesztjei az `npm.cmd run test:catalog`, illetve `npm.cmd run test:metadata` paranccsal futnak.
 

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { test } from 'node:test'
+import { join, resolve } from 'node:path'
+import { test, type TestContext } from 'node:test'
 import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
 import { genres, type Genre } from '../../src/movie-types.js'
+import omissions from '../scripts/expansion-omissions.json' with { type: 'json' }
 import { applyExpansion, previewExpansion, readExpansionCatalog, type ExpansionMovie } from '../src/movie-expansion-apply.js'
 import { stopTestPostgres } from './stop-test-postgres.js'
 
@@ -29,6 +30,105 @@ const corrected = { ...movie(5), imdbId: 'tt12133722', id: 'tt12133722', duratio
 corrected.evidence = { genres: corrected.genres, duration: 85 }
 corrected.posterUrl = 'https://image.tmdb.org/t/p/w500/tt12133722.jpg'
 selection[5] = corrected
+
+async function expansionCli(t: TestContext) {
+  const cwd = await mkdtemp(join(tmpdir(), 'filmest-release-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const dir = join(cwd, 'outputs', 'catalog-5000')
+  await mkdir(dir, { recursive: true })
+  const path = (name: string) => join(dir, name + '.json')
+  const run = (args: string[], statuses: number[] = []) => {
+    const mock = `const statuses = ${JSON.stringify(statuses)}
+      globalThis.fetch = async url => {
+        console.log('GET', url)
+        return new Response(new Uint8Array([255,216,255]), {
+          status: statuses.shift() ?? 503, headers: { 'content-type': 'image/jpeg' },
+        })
+      }`
+    const result = spawnSync(process.execPath, [
+      '--import', import.meta.resolve('tsx'), '--import', 'data:text/javascript,' + encodeURIComponent(mock),
+      resolve('server/scripts/expand-movie-catalog.ts'), ...args,
+    ], {
+      cwd, encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: '', MIGRATION_DATABASE_URL: '', TSX_TSCONFIG_PATH: resolve('server/tsconfig.json') },
+    })
+    if (result.error) throw result.error
+    return result
+  }
+  return {
+    run, path,
+    write: (name: string, data: unknown) => writeFile(path(name), JSON.stringify(data)),
+    read: async (name: string) => JSON.parse(await readFile(path(name), 'utf8')),
+  }
+}
+
+test('release poster CLI resumes after network loss and retries broken images without a database', async t => {
+  const { run, write, read } = await expansionCli(t)
+  const movies = selection.slice(10, 22)
+  await write('release', movies)
+  const audit = ['posters', '--release']
+  const stopped = run(audit, [200, 200, 200, 404])
+  assert.equal(stopped.status, 1)
+  assert.match(stopped.stderr, /network unavailable/)
+  const cache = await read('posters')
+  assert.deepEqual(movies.map(m => cache[m.posterUrl!]), ['ok', 'ok', 'ok', 'broken', ...Array(8).fill('retry')])
+  const resumed = run(audit, Array(9).fill(200))
+  assert.equal(resumed.status, 0, resumed.stderr)
+  assert.deepEqual(resumed.stdout.match(/GET https:\/\/\S+/g), movies.slice(3).map(m => 'GET ' + m.posterUrl))
+  assert.deepEqual(Object.values(await read('posters')), Array(12).fill('ok'))
+  const repeated = run(audit)
+  assert.equal(repeated.status, 0, repeated.stderr)
+  assert.doesNotMatch(repeated.stdout, /GET /)
+  await write('release', [{ ...movies[0], posterUrl: 'https://image.reeldb.io/tt0000001.jpg' }])
+  const invalid = run(audit)
+  assert.match(invalid.stderr, /Invalid posters/)
+  assert.doesNotMatch(invalid.stdout, /GET /)
+  await write('release', movies.slice(0, 1))
+  for (const flags of [['--refresh', '--release'], ['--release', '--refresh']]) {
+    const refreshed = run(['posters', ...flags], [200])
+    assert.equal(refreshed.status, 0, refreshed.stderr)
+    assert.match(refreshed.stdout, /GET /)
+  }
+})
+
+test('release preview counts poster states and apply checks every poster, release and review before connecting', async t => {
+  const { run, write, read, path } = await expansionCli(t)
+  const movies = selection.slice(9).map(m => ({ ...m, catalogActive: true }))
+  const added = movies.slice(-3000)
+  await write('source', movies.slice(0, -3000))
+  await write('selection', [...added, ...omissions.map(imdbId => ({ imdbId }))])
+  await write('descriptions', Object.fromEntries(added.map(m => [m.imdbId, m.synopsis])))
+  const preview = run(['preview'])
+  assert.equal(preview.status, 0, preview.stderr)
+  assert.match(preview.stdout, /pending: 4991/)
+  assert.deepEqual(await read('release'), movies)
+  const review = await read('review')
+  const apply = () => run(['apply', review.selection])
+  assert.match(apply().stderr, /Check posters/)
+  await writeFile(path('posters'), '{')
+  assert.equal(run(['preview']).status, 1)
+  await write('posters', { [added[0].posterUrl!]: 'unknown' })
+  assert.match(run(['preview']).stderr, /Invalid posters.json/)
+  const states = Object.fromEntries(movies.map(m => [m.posterUrl!, 'ok']))
+  states[added[0].posterUrl!] = 'broken'
+  states[added[1].posterUrl!] = 'retry'
+  await write('posters', states)
+  const partial = run(['preview'])
+  assert.equal(partial.status, 0, partial.stderr)
+  for (const count of ['ok: 4989', 'broken: 1', 'retry: 1', 'pending: 0']) assert.ok(partial.stdout.includes(count))
+  assert.match(apply().stderr, /Check posters/)
+  const audit = run(['posters', '--release'], [200, 200])
+  assert.equal(audit.status, 0, audit.stderr)
+  assert.equal(audit.stdout.match(/GET /g)?.length, 2)
+  // Only a complete, unchanged release reaches the deliberately missing database configuration.
+  assert.match(apply().stderr, /MIGRATION_DATABASE_URL/)
+  assert.match(run(['apply', 'wrong-fingerprint']).stderr, /preview/i)
+  await write('release', [{ ...movies[0], synopsis: 'Changed.' }, ...movies.slice(1)])
+  assert.match(apply().stderr, /preview/i)
+  await write('release', movies)
+  await write('review', { ...review, added: [] })
+  assert.match(apply().stderr, /preview/i)
+})
 
 test('preview protects saved IDs, archives, descriptions, evidence and populated metadata', () => {
   const first = selection[0]

@@ -63,7 +63,7 @@ export class LobbyRemovalBody {
   revision!: number
 }
 
-export class RoomPreferenceBody {
+class RoomPreferenceBody {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(3)

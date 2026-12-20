@@ -14,7 +14,7 @@ export interface RoomParticipant {
   role: RoomRole
 }
 
-export interface RoundParticipant extends RoomParticipant {
+interface RoundParticipant extends RoomParticipant {
   submitted: boolean
   removed: boolean
   voteCompleted: boolean

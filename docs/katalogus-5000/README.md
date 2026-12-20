@@ -119,6 +119,29 @@ Egy film több műfajba is tartozhat.
 
 A `status` az eredeti gyűjtési célt mutatja. A decemberi csomaghoz a `npm.cmd run movies:catalog:expand -- preview` készíti el a `release.json` és `review.json` fájlokat. A `selection.json` az Excel-sorrend ellenőrzéséhez megmarad.
 
+#### Kiadás előtti poszterellenőrzés
+
+A projekt gyökeréből futtasd a következő parancsokat. A helyi előnézethez és a képek ellenőrzéséhez nincs szükség adatbázis-kapcsolatra.
+
+```powershell
+npm.cmd run movies:catalog:expand -- preview
+npm.cmd run movies:catalog:expand -- posters --release
+npm.cmd run movies:catalog:expand -- preview
+```
+
+Az első előnézet elkészíti a teljes kiadási listát az `outputs/catalog-5000/` mappában. Ha a `posters.json` még hiányzik, mind a 4991 cím függőben lesz. A második előnézetben ellenőrizd a négy darabszámot.
+
+| Mező | Jelentés | Teendő |
+|---|---|---|
+| `ok` | A kép ellenőrzése sikerült | A decemberi kiadásnál az elvárt érték 4991. |
+| `pending` | Még nincs eredmény az adott URL-hez | Futtasd újra a `posters --release` parancsot. |
+| `retry` | Átmeneti hiba vagy nem igazolható képformátum | Próbáld újra, tartós hiba esetén ellenőrizd a képet. |
+| `broken` | Hibás vagy megszűnt hivatkozás | Javítsd a forrásadatot, majd készíts új előnézetet. |
+
+Megszakítás után a `posters --release` kihagyja az elmentett `ok` címeket. A `--release` elhagyásával az adatbázis aktív filmjeit vizsgálod. Mindkét mód ugyanazt a gyorsítótárat használja. A `--refresh` üres eredménylistával indítja újra a vizsgálatot, ezért a korábbi listát az első mentés felülírja. Egyszerre egy ellenőrzést futtass.
+
+Az adatbázis frissítése külön lépés. Csak jóváhagyott kiadásnál futtasd az `npm.cmd run movies:catalog:expand -- apply <selection>` parancsot, a helyőrző helyére a legutóbbi ellenőrzött előnézet `selection` értékét írva. Minden képhez `ok` állapot kell. A program összeveti a helyi forrásokból újra összeállított kiadást a `release.json` és `review.json` tartalmával, majd zárolás alatt ellenőrzi az adatbázis állapotát is.
+
 - [ ] [ReelDB](https://reeldb.io/) fiókkeret és felhasználási feltételek ellenőrzése, majd 50 filmes próba.
 - [ ] Azonosító, filmtípus, ténylegesen megnyitható kép, 1–10 közötti IMDb-érték, műfaj és játékidő ellenőrzése. A hiányos jelöltet tartalék váltja.
 - [x] A helyi katalógusbővítés az aktuális kulcs szolgáltatói keretét követi. Egyszerre egy importot futtassunk. A folyamat percenként legfeljebb 40 lekérést indít, nulla maradéknál vagy HTTP 429 esetén megáll. A kulcsot a tulajdonos kezeli a `server/.env` fájlban. Az éles alkalmazás közös korlátja változatlan.

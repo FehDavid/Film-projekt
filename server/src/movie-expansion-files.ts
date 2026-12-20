@@ -1,6 +1,7 @@
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isRecord } from '../../src/movie-data.js'
 import { readReelDbPosterUrl } from './movie-metadata-sync.js'
 
 export async function load<T>(path: string, fallback?: T): Promise<T> {
@@ -18,8 +19,16 @@ export async function save(path: string, value: unknown) {
   await rename(temp, path)
 }
 
-export type PosterState = 'ok' | 'broken' | 'retry'
-export type Posters = Record<string, PosterState>
+type PosterState = 'ok' | 'broken' | 'retry'
+type Posters = Record<string, PosterState>
+
+export async function loadPosters(directory: string): Promise<Posters> {
+  const states = await load<Posters>(join(directory, 'posters.json'), {})
+  if (!isRecord(states) || Object.values(states).some(s => s !== 'ok' && s !== 'retry' && s !== 'broken')) {
+    throw new Error('Invalid posters.json. Check the file or repeat the audit with --refresh.')
+  }
+  return states
+}
 
 export async function checkPoster(url: string, imdbId: string, fetcher = fetch): Promise<PosterState> {
   if (readReelDbPosterUrl(url, imdbId) !== url) return 'broken'
@@ -48,7 +57,7 @@ export async function checkPoster(url: string, imdbId: string, fetcher = fetch):
 
 export async function auditPosters(directory: string, movies: { imdbId: string; posterUrl: string | null }[], refresh = false) {
   const path = join(directory, 'posters.json')
-  const states: Posters = refresh ? {} : await load<Posters>(path, {})
+  const states: Posters = refresh ? {} : await loadPosters(directory)
   const pending = movies.filter(({ posterUrl }) => posterUrl && states[posterUrl] !== 'ok')
   let unavailable = 0
   for (let offset = 0; offset < pending.length; offset += 4) {
