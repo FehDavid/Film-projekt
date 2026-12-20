@@ -1,8 +1,5 @@
+import { isMovieId } from '../shared/movie-id.js'
 import { genres, type Familiarity, type Genre, type Movie } from './movie-types.js'
-
-export function isMovieId(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 80 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
-}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

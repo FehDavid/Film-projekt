@@ -1,5 +1,6 @@
 import { catalogHybridIds } from '../shared/catalog-editorial.js'
 import { movieSeriesKey } from '../shared/movie-series.js'
+import { allocateMovies } from './movie-allocation.js'
 import { firstCatalogYear, bundledMovieImdbId, isSelectableCatalogMovie } from '../shared/movie-catalog-policy.js'
 import { roundSize, type Genre, type Movie, type MovieSelection, type Preference } from './movie-types.js'
 
@@ -94,6 +95,10 @@ export const catalog = bundledCatalog.filter(({ id, year, duration }) => {
 })
 
 type SelectionCandidate = Movie & { imdbId?: string }
+
+function publicMovie({ imdbId: _imdbId, ...movie }: SelectionCandidate): Movie {
+  return movie
+}
 
 // Mulberry32 makes the server's random seed replayable, including on a wider fallback query.
 function randomSource(seed: number) {
@@ -207,12 +212,15 @@ export function selectMovies(
     if (remaining[candidate.familiarity] <= 0) expanded = true
     const series = movieSeriesKey(candidate)
     if (series) usedSeries.add(series)
-    const { imdbId: _imdbId, ...movie } = candidate
-    used.add(movie.id)
-    remaining[movie.familiarity]--
-    return movie
+    used.add(candidate.id)
+    remaining[candidate.familiarity]--
+    return publicMovie(candidate)
   }
   const selected = order.map(({ index, pool }) => ({ index, movie: take(pool) }))
+  if ((expanded || used.size < roundSize) && matching.length >= roundSize) {
+    const exact = allocateMovies(order, knownTarget, recent)
+    if (exact) return { movies: exact.map(publicMovie), expanded: false }
+  }
   selected.sort((a, b) => a.index - b.index)
   const movies = selected.flatMap(({ movie }) => movie ? [movie] : [])
   while (movies.length < roundSize) {

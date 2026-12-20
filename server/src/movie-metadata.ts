@@ -3,6 +3,7 @@ import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { withTransaction } from './database-transaction.js'
+import { isMovieId, maxMovieIdLength } from '../../shared/movie-id.js'
 import type { MovieMetadata, MovieMetadataById } from '../../shared/movie-metadata.js'
 import { saveCatalogEvidence } from './movie-catalog-quality.js'
 import { requestReelDbMetadata, writeMovieMetadata } from './movie-metadata-sync.js'
@@ -11,9 +12,10 @@ import { applyReelDbCooldown, reserveReelDbRequest } from './reeldb-quota.js'
 const cacheTtl = "interval '30 days'"
 const maxAttempts = 3
 const maxRequestedIds = 10
-const maxIdLength = 64
 const maxTimerDelay = 2_147_483_647
 const processingRetryDelay = 10_000
+const catalogScanInterval = 15 * 60_000
+const idleQueueDelay = 30_000
 const dayMs = 86_400_000
 
 interface QueuedMovie {
@@ -45,11 +47,11 @@ async function enqueueCatalogMetadata(db: Pick<Pool, 'query'>): Promise<void> {
 
 function movieIdsFromQuery(value: unknown): string[] {
   if (value === undefined) return []
-  if (typeof value !== 'string' || value.length > maxRequestedIds * (maxIdLength + 1)) {
+  if (typeof value !== 'string' || value.length > maxRequestedIds * (maxMovieIdLength + 1)) {
     throw new BadRequestException('Invalid movie IDs.')
   }
   const ids = value.split(',')
-  if (ids.length > maxRequestedIds || ids.some(id => id.length > maxIdLength || !/^[a-z0-9_-]+$/.test(id))) {
+  if (ids.length > maxRequestedIds || !ids.every(isMovieId)) {
     throw new BadRequestException('Invalid movie IDs.')
   }
   return ids
@@ -62,6 +64,7 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
   private running?: Promise<void>
   private timer?: { handle: NodeJS.Timeout; kind: 'normal' | 'retry' }
   private wakeRequested = false
+  private nextCatalogScanAt = 0
 
   constructor(
     private readonly pool: Pool,
@@ -160,12 +163,19 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
   }
 
   private async drain(apiKey: string): Promise<void> {
-    if (this.prefillCatalog) await enqueueCatalogMetadata(this.pool)
     while (this.active) {
       this.wakeRequested = false
+      // Check between jobs too. Only a successful scan moves the deadline.
+      if (this.prefillCatalog && Date.now() >= this.nextCatalogScanAt) {
+        await enqueueCatalogMetadata(this.pool)
+        if (!this.active) return
+        this.nextCatalogScanAt = Date.now() + catalogScanInterval
+      }
       const next = await this.claim()
       if ('waitMs' in next) {
-        const wait = next.waitMs ?? (this.prefillCatalog ? 30_000 : null)
+        const wait = this.prefillCatalog
+          ? Math.min(next.waitMs ?? idleQueueDelay, Math.max(0, this.nextCatalogScanAt - Date.now()))
+          : next.waitMs
         if (!this.wakeRequested && wait !== null) this.schedule(wait)
         return
       }
@@ -202,7 +212,15 @@ export class MovieMetadataStore implements OnModuleInit, OnModuleDestroy {
       }
 
       const waitMs = await reserveReelDbRequest(db, movie.round_priority)
-      if (waitMs > 0) return { waitMs }
+      if (waitMs > 0) {
+        if (movie.round_priority) return { waitMs }
+        // A round may use reserved capacity before the background quota reopens.
+        // Waking only rechecks eligibility. The shared gate still authorizes every lookup.
+        const { rows: [round] } = await db.query<{ wait_ms: number | null }>(`
+          SELECT ceil(extract(epoch FROM min(GREATEST(available_at, leased_until)) - clock_timestamp()) * 1000)::float8 AS wait_ms
+          FROM film_app.movie_metadata_jobs WHERE round_priority AND attempts < $1`, [maxAttempts])
+        return { waitMs: Math.max(0, Math.min(waitMs, round.wait_ms ?? waitMs)) }
+      }
 
       const token = randomUUID()
       await db.query(`UPDATE film_app.movie_metadata_jobs

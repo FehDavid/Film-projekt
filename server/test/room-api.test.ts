@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { RoomSnapshot } from '../../shared/rooms.js'
+import type { RoomSnapshot, RoundSnapshot } from '../../shared/rooms.js'
 import { requestSoloRound } from '../../src/movie-api.js'
 import type { Movie, Preference } from '../../src/movie-types.js'
+import { isRoomSnapshot, reconcileRoomSnapshot } from '../../src/room-snapshot.js'
+import { invalidMovieIds, validMovieIds } from './movie-id-cases.js'
 import { closeRoom, createRoom, deleteRoom, forgetRoomToken, getRoom, joinRoom, joinRoomByCode,
   leaveRoom, loadRoomInvite, pingRoomPresence, readRoomToken, RoomError } from '../../src/room-api.js'
 
@@ -15,6 +17,113 @@ const lobby: RoomSnapshot = {
 function serviceUnavailable(error: unknown) {
   return error instanceof RoomError && error.code === 'SERVICE_UNAVAILABLE'
 }
+
+test('unchanged reads keep the snapshot while stale and anonymous responses are rejected', () => {
+  assert.equal(reconcileRoomSnapshot(null, lobby), lobby)
+  for (let i = 0; i < 10; i++) assert.equal(reconcileRoomSnapshot(lobby, structuredClone(lobby)), lobby)
+  assert.equal(reconcileRoomSnapshot(lobby, { ...lobby, revision: 1 }), undefined)
+  assert.equal(reconcileRoomSnapshot(lobby, {
+    ...lobby, code: 'other', inviteUrl: 'https://example.org/?room=other', revision: 3,
+  }), undefined)
+  const invite = { ...lobby, viewer: null, participants: [] }
+  assert.equal(reconcileRoomSnapshot(lobby, invite), undefined)
+  assert.equal(reconcileRoomSnapshot(invite, lobby), lobby)
+  for (const change of [{ viewer: { ...host, nickname: 'New' } }, { viewer: { ...host, id: 'new' } },
+    { joinCode: 'ABCD' }, { inviteUrl: 'https://example.org/?room=test-room' }]) {
+    const next = { ...lobby, ...change }
+    assert.deepEqual(reconcileRoomSnapshot(lobby, next), next)
+  }
+})
+
+test('the lobby roster is reused across revisions until names, roles, membership or order change', () => {
+  const guest = { id: 'g', nickname: 'Guest', role: 'guest' } as const
+  const current = { ...lobby, participants: [host, guest] }
+  const newer = { ...structuredClone(current), revision: 3 }
+  const accepted = reconcileRoomSnapshot(current, newer)!
+  assert.equal(accepted.revision, 3)
+  assert.equal(accepted.participants, current.participants)
+  for (const participants of [[host], [guest, host], [host, { ...guest, nickname: 'Other' }],
+    [host, { ...guest, id: 'other' }], [host, { ...guest, role: 'host' as const }]]) {
+    assert.equal(reconcileRoomSnapshot(current, { ...current, participants })?.participants, participants)
+  }
+})
+
+const votingRoom: RoomSnapshot = {
+  ...lobby, stage: 'movies', roundId: 'round',
+  round: {
+    participants: [{ ...host, submitted: true, removed: false, voteCompleted: false }],
+    myPreference: { genres: ['drama'], familiarity: 'any' }, viewerRemoved: false, expanded: false,
+    movies: [{ id: 'film', title: 'Film', genres: ['drama'], duration: 98, familiarity: 'known', year: 2018, synopsis: 'Story' }],
+    metadata: { film: { posterUrl: null, imdbRating: null, pending: true } },
+    voting: { nextMovieId: 'film', completed: 0, total: 1 }, result: null,
+  },
+}
+
+test('room movie IDs are checked in cards, metadata and voting progress', () => {
+  const round = votingRoom.round!
+  for (const id of [...validMovieIds, ...invalidMovieIds]) {
+    for (const change of [
+      { movies: [{ ...round.movies[0], id }] },
+      { metadata: { [id]: round.metadata!.film } },
+      { voting: { ...round.voting!, nextMovieId: id } },
+    ]) {
+      assert.equal(isRoomSnapshot({ ...votingRoom, round: { ...round, ...change } }), validMovieIds.includes(id), id)
+    }
+  }
+})
+
+test('poster, rating and pending updates at the same revision keep both rosters', () => {
+  assert.equal(reconcileRoomSnapshot(votingRoom, structuredClone(votingRoom)), votingRoom)
+  const entry = votingRoom.round!.metadata!.film
+  const variants: RoundSnapshot['metadata'][] = [undefined, {}, { film: { ...entry, posterUrl: '/poster.jpg' } },
+    { film: { ...entry, imdbRating: 8 } }, { film: { ...entry, pending: false } }]
+  for (const metadata of variants) {
+    const next = structuredClone(votingRoom)
+    next.round!.metadata = metadata
+    const accepted = reconcileRoomSnapshot(votingRoom, next)!
+    assert.deepEqual(accepted, next)
+    assert.equal(accepted.participants, votingRoom.participants)
+    assert.equal(accepted.round?.participants, votingRoom.round?.participants)
+  }
+})
+
+test('round membership and progress changes are visible even at the same revision', () => {
+  for (const field of ['removed', 'submitted', 'voteCompleted'] as const) {
+    const next = structuredClone(votingRoom)
+    const member = next.round!.participants[0]
+    member[field] = !member[field]
+    assert.equal(reconcileRoomSnapshot(votingRoom, next)?.round?.participants, next.round!.participants)
+  }
+  for (const change of [{ viewerRemoved: true }, { myPreference: null }, { movies: [] },
+    { voting: { nextMovieId: null, completed: 1, total: 1 } },
+    { result: { kind: 'empty' as const, completed: 1, cutoffTied: false, shortlist: [] } }]) {
+    const next = { ...votingRoom, round: { ...votingRoom.round!, ...change } }
+    assert.deepEqual(reconcileRoomSnapshot(votingRoom, next), next)
+  }
+  const newer = structuredClone(votingRoom)
+  newer.revision++
+  assert.equal(reconcileRoomSnapshot(votingRoom, newer)?.round?.participants, votingRoom.round!.participants)
+  newer.roundId = 'new-round'
+  assert.equal(reconcileRoomSnapshot(votingRoom, newer)?.round, newer.round)
+})
+
+test('identical results are reused while changed film details and votes reach the results screen', () => {
+  const current = structuredClone(votingRoom)
+  const round = current.round!
+  round.voting = { nextMovieId: null, completed: 1, total: 1 }
+  round.participants[0].voteCompleted = true
+  round.result = { kind: 'winner', completed: 1, cutoffTied: false, shortlist: [{
+    movie: round.movies[0], rank: 1, counts: { watch: 1, maybe: 0, skip: 0, seen: 0 },
+    details: [{ name: 'Host', vote: 'watch' }],
+  }] }
+  assert.equal(reconcileRoomSnapshot(current, structuredClone(current)), current)
+  const edited = structuredClone(current)
+  edited.round!.movies[0].synopsis = 'Updated'
+  assert.deepEqual(reconcileRoomSnapshot(current, edited), edited)
+  const changed = structuredClone(current)
+  changed.round!.result!.shortlist[0].details[0].name = 'Host 2'
+  assert.deepEqual(reconcileRoomSnapshot(current, changed), changed)
+})
 
 test('a snapshot 429 blocks direct reads until the deadline but leaves presence independent', async context => {
   context.mock.timers.enable({ apis: ['Date'] })

@@ -10,6 +10,19 @@ function ballot(name: string, ...choices: Vote[]): Ballot {
   return { name, votes: Object.fromEntries(choices.map((vote, index) => [candidates[index].id, vote])) }
 }
 
+test('inherited movie votes do not complete a ballot', () => {
+  const film = { ...movies[0], id: 'constructor' }
+  const votes = Object.create({ constructor: 'watch' })
+  assert.equal(getResults([film], [{ name: 'A', votes }]).completed, 0)
+})
+
+test('inherited movie ratings do not reorder tied results', () => {
+  const pair = movies.slice(0, 2)
+  const { shortlist } = getResults(pair, [ballot('A', 'watch', 'watch')])
+  const metadata = Object.create({ [pair[1].id]: { imdbRating: 10 } })
+  assert.deepEqual(orderForDisplay(shortlist, metadata), shortlist)
+})
+
 test('ranks shared interest ahead of stronger support from fewer viewers', () => {
   const result = getResults(movies, [
     ballot('Anna', 'watch', 'watch', 'seen'),

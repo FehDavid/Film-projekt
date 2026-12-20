@@ -7,6 +7,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { INestApplication } from '@nestjs/common'
 import EmbeddedPostgres from 'embedded-postgres'
 import { Client, Pool } from 'pg'
@@ -14,6 +15,11 @@ import { io } from 'socket.io-client'
 import type { RoomErrorCode, RoomSnapshot } from '../../shared/rooms.js'
 import { forgetRoomToken, joinRoom, joinRoomByCode, leaveRoom, loadRoomInvite, readRoomToken } from '../../src/room-api.js'
 import { isRoomSnapshot } from '../../src/room-snapshot.js'
+import { MovieMetadataStore } from '../src/movie-metadata.js'
+import { readMovieId, tokenHash } from '../src/room-input.js'
+import { invalidMovieIds, validMovieIds } from './movie-id-cases.js'
+import { Rooms } from '../src/rooms.js'
+import { meter } from './database-meter.js'
 import { measureLiveRound } from './live-round.js'
 import { stopTestPostgres } from './stop-test-postgres.js'
 
@@ -628,6 +634,7 @@ test('restarts the same invite with a selected roster and rejects writes for its
   assert(nextList.round!.movies.every(m => !previousIds.has(m.id)))
   const nextVotePath = `${path}/votes/${encodeURIComponent(nextList.round!.movies[0].id)}`
   await expectError('ROOM_CHANGED', request('PUT', nextVotePath, host, { vote: 'watch', roundId }))
+  await expectError('AUTH_REQUIRED', request('PUT', nextVotePath, second.token, { vote: 'watch', roundId: next.roundId }))
   assert.deepEqual(await room('GET', path, host), nextList)
   await room('PUT', nextVotePath, host, { vote: 'watch', roundId: next.roundId })
 })
@@ -755,6 +762,104 @@ async function openVoting(
   }
 }
 
+test('movie IDs use the same limits in API input and metadata queries', async () => {
+  for (const id of [...validMovieIds, ...invalidMovieIds]) {
+    const valid = validMovieIds.includes(id)
+    if (valid) assert.equal(readMovieId(id), id)
+    else assert.throws(() => readMovieId(id), { code: 'INVALID_INPUT' })
+    const response = await fetch(`${baseUrl}/api/movies/metadata?ids=${encodeURIComponent(id)}`)
+    assert.equal(response.status, valid ? 200 : 400, id)
+  }
+})
+
+test('special movie IDs survive a complete two-player vote and metadata lookup', async () => {
+  const owner = new Client({ connectionString: migrationEnvironment.MIGRATION_DATABASE_URL })
+  await owner.connect()
+  try {
+    await owner.query(`INSERT INTO film_app.movie_catalog (id, imdb_id, title, year, duration, genres, familiarity, synopsis)
+      SELECT id, 'tt980000' || n, 'Film ' || n, 2020, 100, ARRAY['drama'], 'known', 'Story ' || n
+      FROM unnest($1::text[]) WITH ORDINALITY AS films(id, n)`, [validMovieIds])
+    await owner.query(`INSERT INTO film_app.movie_metadata (movie_id, imdb_id, poster_url, imdb_rating)
+      SELECT id, imdb_id, 'https://image.reeldb.io/' || imdb_id || '.jpg', 8.1
+      FROM film_app.movie_catalog WHERE id = ANY($1::text[])`, [validMovieIds])
+    const preference = { genres: ['drama'], familiarity: 'known' }
+    const { host, guest, path, roundId, movies, votePath } = await openVoting([preference, preference])
+    assert.deepEqual(new Set(movies.map(movie => movie.id)), new Set(validMovieIds))
+    const favorites = ['__proto__', 'constructor']
+    for (const token of [host, guest.token]) {
+      for (const { id } of movies) {
+        const vote = favorites.includes(id) ? 'watch' : 'skip'
+        const saved = await room('PUT', votePath(id), token, { roundId, vote })
+        assert.equal(saved.round?.metadata?.[id].imdbRating, 8.1)
+      }
+    }
+    const result = (await room('GET', path, host)).round!.result!
+    assert.equal(result.completed, 2)
+    assert.deepEqual(result.shortlist.map(entry => entry.movie.id).sort(), favorites)
+    assert.ok(result.shortlist.every(entry => entry.counts.watch === 2))
+  } finally {
+    await owner.query('DELETE FROM film_app.movie_metadata WHERE movie_id = ANY($1::text[])', [validMovieIds])
+    await owner.query('DELETE FROM film_app.movie_catalog WHERE id = ANY($1::text[])', [validMovieIds])
+    await owner.end()
+  }
+})
+
+test('each new vote including the last uses at most eight SQL commands inside a measured room lock', async context => {
+  const { host, guest, code, roundId, movies, revision } = await openVoting()
+  // Keep unrelated HTTP requests and background jobs out of the per-vote totals.
+  const isolated = new Pool({ connectionString: migrationEnvironment.DATABASE_URL, max: 1 })
+  context.after(() => isolated.end())
+  const db = await meter(isolated)
+  context.after(() => db.stop())
+  const events: number[] = []
+  const rooms = new Rooms(isolated, publicOrigin, (_, value) => events.push(value), app!.get(MovieMetadataStore))
+  const counts: number[] = []
+  for (const token of [host, guest.token]) {
+    const hash = tokenHash(issuedTokens.get(token))
+    for (const movie of movies) {
+      const before = db.read()
+      const saved = await rooms.submitVote(code, hash, roundId, movie.id, 'watch')
+      const after = db.read()
+      counts.push(after.sql - before.sql)
+      assert.equal(saved.revision, revision + counts.length)
+      assert(after.lockWaitMs > before.lockWaitMs && after.lockHeldMs > before.lockHeldMs)
+      if (movie === movies.at(-1)) {
+        assert.deepEqual(await rooms.submitVote(code, hash, roundId, movie.id, 'watch'), saved)
+        assert.equal(events.length, counts.length)
+      }
+    }
+  }
+  assert(counts.every(count => count > 0 && count <= 8), JSON.stringify(counts))
+})
+
+test('a queued vote sees the previous movie committed while waiting for the room lock', async () => {
+  const { code, guest, movies, roundId, revision, votePath } = await openVoting()
+  const blocker = await pool!.connect()
+  try {
+    await blocker.query('BEGIN')
+    await blocker.query('UPDATE film_app.rooms SET revision = revision + 1 WHERE code = $1', [code])
+    const queued = request('PUT', votePath(movies[1].id), guest.token, { roundId, vote: 'maybe' })
+    const deadline = performance.now() + 5000
+    while (true) {
+      const waiting = await blocker.query(
+        'SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))')
+      if (waiting.rowCount) break
+      assert(performance.now() < deadline, 'Vote did not wait for the room row')
+      await delay(5)
+    }
+    await blocker.query(
+      `INSERT INTO film_app.round_votes (round_id, participant_id, movie_id, vote) VALUES ($1, $2, $3, 'watch')`,
+      [roundId, guest.id, movies[0].id])
+    await blocker.query('COMMIT')
+    const saved = await queued
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body.revision, revision + 2)
+    assert.equal(saved.body.round.voting.nextMovieId, movies[2].id)
+  } finally {
+    blocker.release(true)
+  }
+})
+
 test('persists an ordered vote once under concurrent retries and returns the first unanswered movie', async () => {
   const { host, guest, path, code, roundId, movies, revision, votePath } = await openVoting()
   const [first, second, third] = movies
@@ -815,6 +920,8 @@ test('restricts votes to valid choices by active members for the current frozen 
   }))
   await expectError('AUTH_REQUIRED', request('PUT', firstPath, undefined, vote))
   await expectError('AUTH_REQUIRED', request('PUT', firstPath, other.host, vote))
+  await expectError('AUTH_REQUIRED', request('PUT', firstPath, other.host, { ...vote, roundId: other.roundId }))
+  await expectError('ROOM_CHANGED', request('PUT', firstPath, host, { ...vote, roundId: other.roundId }))
   await expectError('PARTICIPANT_REMOVED', request('PUT', firstPath, removed.token, vote))
   for (const body of [{}, { vote: 'unknown' }, { vote: ['watch'] }, { vote: 'constructor' }]) {
     await expectError('INVALID_INPUT', request('PUT', firstPath, host, { ...body, roundId }))

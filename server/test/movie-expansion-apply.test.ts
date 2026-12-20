@@ -59,6 +59,27 @@ test('the December release requires an explicit edition and exactly 2496 known a
   }
 })
 
+for (const edition of ['full', 'December-4991'] as const) {
+  const [first, second, ...rest] = edition === 'full' ? selection : selection.slice(9)
+  const preview = (changes: Partial<ExpansionMovie>) =>
+    previewExpansion([], [{ ...first, ...changes }, second, ...rest], [], edition)
+  const sameTitle = second.title.replace('Film ', 'ＦILM-')
+
+  test(edition + ' preview rejects duplicate posters', () => {
+    assert.throws(() => preview({ posterUrl: second.posterUrl }),
+      new RegExp(`Duplicate poster.*${first.imdbId}.*${second.imdbId}`))
+  })
+  test(edition + ' preview checks normalized titles within the same year', () => {
+    assert.throws(() => preview({ title: sameTitle }),
+      new RegExp(`Duplicate title and year.*${first.imdbId}.*${second.imdbId}`))
+    assert.doesNotThrow(() => preview({ title: sameTitle, year: second.year + 1 }))
+  })
+  test(edition + ' preview accepts 320 characters and rejects longer synopses', () => {
+    assert.doesNotThrow(() => preview({ synopsis: 'x'.repeat(320) }))
+    assert.throws(() => preview({ synopsis: 'x'.repeat(321) }), new RegExp(`320.*${first.imdbId}`))
+  })
+}
+
 test('preview requires 5000 unique and balanced complete cards', () => {
   const replaceFirst = (changed: Partial<ExpansionMovie>) => [{ ...selection[0], ...changed }, ...selection.slice(1)]
   assert.throws(() => previewExpansion([], selection.slice(1)), /exactly 5000/)

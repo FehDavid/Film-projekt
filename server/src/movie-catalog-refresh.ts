@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
 import { withTransaction } from './database-transaction.js'
 import { catalogOverrides } from '../../shared/catalog-editorial.js'
+import { isMovieId } from '../../shared/movie-id.js'
 import { catalogTarget, isSelectableCatalogMovie, minimumGenreCoverage } from '../../shared/movie-catalog-policy.js'
 import { catalogCoverage, type CatalogImportMovie } from './movie-catalog-import.js'
 
@@ -87,9 +88,15 @@ export function validateCatalogApproval(
 }
 
 export function validateMovieCatalog(movies: readonly CatalogImportMovie[], target = catalogTarget, minimum = minimumGenreCoverage): void {
-  const imdbIds = new Set(movies.map(movie => movie.imdbId))
-  if (imdbIds.size !== movies.length || new Set(movies.map(movie => movie.id)).size !== movies.length) {
-    throw new Error('The proposed movie catalog contains duplicate movie or IMDb IDs.')
+  const movieIds = new Set<string>()
+  const imdbIds = new Set<string>()
+  for (const { id, imdbId } of movies) {
+    if (!isMovieId(id)) throw new Error(`Invalid movie ID for ${imdbId}.`)
+    if (movieIds.has(id) || imdbIds.has(imdbId)) {
+      throw new Error('The proposed movie catalog contains duplicate movie or IMDb IDs.')
+    }
+    movieIds.add(id)
+    imdbIds.add(imdbId)
   }
   if (!movies.length || movies.length !== target) throw new Error(`The catalog must contain exactly ${target} unique IMDb titles.`)
   if (movies.some(({ imdbId, year, duration, catalogActive }) => catalogActive === false || !isSelectableCatalogMovie(year, imdbId, duration))) {

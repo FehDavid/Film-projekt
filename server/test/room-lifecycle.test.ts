@@ -12,6 +12,7 @@ import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
 import type { Preference } from '../../src/catalog.js'
 import { RoomError } from '../src/room-input.js'
+import { ErrorMonitor } from '../src/error-monitor.js'
 import { withTransaction } from '../src/database-transaction.js'
 import { Rooms } from '../src/rooms.js'
 import { stopTestPostgres } from './stop-test-postgres.js'
@@ -160,6 +161,153 @@ test('restarting a room avoids exactly the last five lists, including abandoned 
   assert.deepEqual(new Set(lists[6]), new Set(lists[0]))
 })
 
+async function expirePresence(...hashes: string[]) {
+  await admin.query(`UPDATE film_app.participants SET last_seen_at = now() - interval '6 minutes'
+    WHERE token_hash = ANY($1::text[])`, [hashes])
+}
+
+// Arrange fixtures in the order a new maintenance worker will visit them.
+async function orderedGroups(count: number) {
+  const groups = new Map<string, Awaited<ReturnType<typeof group>>>()
+  for (let i = 0; i < count; i++) {
+    const created = await group(2)
+    groups.set(created.code, created)
+  }
+  const { rows } = await admin.query<{ code: string }>(
+    'SELECT code FROM film_app.rooms WHERE code = ANY($1::text[]) ORDER BY id', [[...groups.keys()]])
+  return rows.map(({ code }) => groups.get(code)!)
+}
+
+test('a failed metadata enqueue rolls back only its room and retries without duplicate notifications', async () => {
+  const healthy = await group()
+  const broken = await group(2)
+  await rooms.submitPreference(broken.code, broken.host, broken.roundId, preference)
+  const before = await rooms.submitPreference(broken.code, broken.guests[0], broken.roundId, preference)
+  await expirePresence(healthy.guests[0], broken.guests[1])
+  const { rows: [{ id }] } = await admin.query('SELECT id FROM film_app.rooms WHERE code = $1', [broken.code])
+  const logs: object[] = []
+  const monitor = new ErrorMonitor({ now: () => 0, log: entry => logs.push(entry) })
+  const changes: string[] = [], disconnected: string[] = []
+  let fail = true, wakes = 0
+  const service = new Rooms(pool!, 'http://127.0.0.1:5173', code => changes.push(code), {
+    enqueue: async () => {
+      if (fail) throw new Error(`queue failed for ${broken.code} ${broken.guests[1]}`)
+      return true
+    },
+    list: async () => ({}), wake: () => { wakes++ },
+  }, { disconnectMember: (_, hash) => disconnected.push(hash) })
+
+  const outcome = await service.maintain(monitor)
+  assert.equal((await rooms.get(healthy.code, healthy.host)).stage, 'closed')
+  assert.equal(outcome, false)
+  assert.deepEqual(await rooms.get(broken.code, broken.guests[0]), before)
+  assert.deepEqual(changes, [healthy.code])
+  assert.deepEqual(disconnected, [healthy.guests[0]])
+  assert.equal(wakes, 0)
+  assert.equal(logs.length, 1)
+  assert.deepEqual(logs[0], {
+    event: 'service_error', category: 'lifecycle', roomId: id, timestamp: new Date(0).toISOString(),
+  })
+
+  fail = false
+  assert.equal(await service.maintain(monitor), false)
+  const recovered = await rooms.get(broken.code, broken.host)
+  assert.equal(recovered.stage, 'movies')
+  assert.equal(recovered.revision, before.revision + 1)
+  assert.deepEqual(changes, [healthy.code, broken.code])
+  assert.deepEqual(disconnected, [healthy.guests[0], broken.guests[1]])
+  assert.equal(wakes, 1)
+})
+
+test('a locked room is deferred while another room closes immediately', async () => {
+  const busy = await group(), free = await group()
+  await expirePresence(busy.guests[0], free.guests[0])
+  const lock = await admin.connect()
+  try {
+    await lock.query('BEGIN')
+    await lock.query('SELECT id FROM film_app.rooms WHERE code = $1 FOR UPDATE', [busy.code])
+    await rooms.maintain()
+    assert.equal((await rooms.get(free.code, free.host)).stage, 'closed')
+    assert.equal((await rooms.get(busy.code, busy.host)).stage, 'genres')
+    assert(!disconnectedMembers.has(busy.guests[0]))
+  } finally {
+    await lock.query('ROLLBACK')
+    lock.release()
+  }
+  await rooms.maintain()
+  assert.equal((await rooms.get(busy.code, busy.host)).stage, 'closed')
+})
+
+test('presence rotates past 25 persistently failing rooms and limits each pass to 25 attempts', async () => {
+  const groups = await orderedGroups(26)
+  for (const group of groups.slice(0, 25)) {
+    await rooms.submitPreference(group.code, group.host, group.roundId, preference)
+    await rooms.submitPreference(group.code, group.guests[0], group.roundId, preference)
+  }
+  await expirePresence(...groups.map(group => group.guests[1]))
+  const changes: string[] = []
+  let failures = 0
+  const monitor = new ErrorMonitor({ log: () => {}, notify: async () => {} })
+  const service = new Rooms(pool!, 'http://127.0.0.1:5173', code => changes.push(code), {
+    enqueue: async () => { failures++; throw new Error('queue unavailable') },
+    list: async () => ({}), wake: () => {},
+  })
+  await service.maintain(monitor)
+  assert.equal(failures, 25)
+  assert.deepEqual(changes, [])
+  await service.maintain(monitor)
+  assert.equal(failures, 49)
+  assert.deepEqual(changes, [groups[25].code])
+  await rooms.maintain()
+  const { rowCount } = await admin.query(
+    'SELECT 1 FROM film_app.participants WHERE token_hash = ANY($1::text[]) AND left_at IS NULL',
+    [groups.map(group => group.guests[1])])
+  assert.equal(rowCount, 0)
+})
+
+test('maintenance rechecks restarted and completed rounds after candidate selection', async () => {
+  const [first, next, voting] = await orderedGroups(3)
+  await rooms.submitPreference(first.code, first.host, first.roundId, preference)
+  await rooms.submitPreference(first.code, first.guests[0], first.roundId, preference)
+  for (const hash of [voting.host, ...voting.guests]) {
+    await rooms.submitPreference(voting.code, hash, voting.roundId, preference)
+  }
+  const { round } = await rooms.get(voting.code, voting.host)
+  assert(round)
+  for (const hash of [voting.host, ...voting.guests]) {
+    for (const movie of round.movies) {
+      if (hash === voting.host && movie === round.movies.at(-1)) continue
+      await rooms.submitVote(voting.code, hash, voting.roundId, movie.id, 'watch')
+    }
+  }
+  await expirePresence(first.guests[1], next.guests[1], voting.host)
+  let restarted: string | null = null
+  let finalRevision = 0
+  const service = new Rooms(pool!, 'http://127.0.0.1:5173', () => {}, {
+    enqueue: async () => {
+      // Fail promptly if the first transaction still holds the other room's lock.
+      await admin.query('SELECT id FROM film_app.rooms WHERE code = $1 FOR UPDATE NOWAIT', [next.code])
+      const lobby = await rooms.restart(next.code, next.host, next.roundId)
+      restarted = (await rooms.start(next.code, next.host, { revision: lobby.revision })).roundId
+      await expirePresence(next.guests[1])
+      const saved = await rooms.submitVote(voting.code, voting.host, voting.roundId, round.movies.at(-1)!.id, 'watch')
+      finalRevision = saved.revision
+      return false
+    },
+    list: async () => ({}), wake: () => {},
+  })
+  await service.maintain()
+  assert(restarted && restarted !== next.roundId)
+  const current = await rooms.get(next.code, next.host)
+  assert.equal(current.roundId, restarted)
+  assert.equal(current.participants.length, 3)
+  const finished = await rooms.get(voting.code, voting.host)
+  assert.equal(finished.round?.result?.completed, 3)
+  assert.equal(finished.revision, finalRevision)
+  await service.maintain()
+  assert.equal((await rooms.get(next.code, next.host)).participants.length, 2)
+})
+
 test('presence expires unfinished participants after the grace window and retains a viable round', async () => {
   const { code, host, guests: [remains, departs], roundId } = await group(2)
   await rooms.submitPreference(code, host, roundId, preference)
@@ -301,6 +449,9 @@ test('a guest can leave after voting while the host finishes a two-player round'
   assert(round)
 
   for (const movie of round.movies) await rooms.submitVote(code, guest, roundId, movie.id, 'watch')
+  await expirePresence(guest)
+  await rooms.maintain()
+  assert.equal((await rooms.get(code, guest)).round?.voting?.completed, 1)
   await rooms.leave(code, guest)
 
   const remaining = await rooms.get(code, host)

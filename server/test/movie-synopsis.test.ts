@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdtemp, rmdir } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, beforeEach, test } from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
+import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
-import { generateSynopsis, processMovieSynopsis, readSynopsisConfig } from '../src/movie-synopsis.js'
+import { generateSynopsis, MovieSynopsisWorker, processMovieSynopsis, readSynopsisConfig } from '../src/movie-synopsis.js'
 
 const config = { apiKey: 'test', model: 'test' }
 const gemini = { provider: 'gemini', apiKey: 'gemini-test', model: 'gemini-3.5-flash-lite' } as const
@@ -75,6 +76,88 @@ after(async () => {
     await stopped
   }
   if (workingDir) await rmdir(workingDir).catch(() => {})
+})
+
+function synopsisQueue() {
+  const checks: number[] = []
+  const queue = { ready: false, retryMs: 0, cooldownMs: 0, unavailable: false }
+  const client = Object.assign(new EventEmitter(), {
+    async query(sql: string) {
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: true }] }
+      if (sql.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] }
+      if (sql.includes('movie_synopsis_provider_gate')) return { rows: [{ wait_ms: queue.cooldownMs }] }
+      if (sql.includes('UPDATE film_app.movie_catalog')) {
+        queue.ready = false
+        return { rows: [] }
+      }
+      return { rows: queue.ready ? [{ ...movie, id: 'a', synopsis_attempts: 0, retry_ms: queue.retryMs }] : [] }
+    },
+    release() {},
+  })
+  const pool = { connect: async () => {
+    checks.push(Date.now())
+    if (queue.unavailable) throw new Error('database unavailable')
+    return client
+  } } as unknown as Pool
+  return { checks, queue, worker: new MovieSynopsisWorker(pool, config) }
+}
+
+test('an idle day backs off synopsis checks from 30 seconds to five minutes', async context => {
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  const { checks, worker } = synopsisQueue()
+  worker.onModuleInit()
+  try {
+    for (let i = 0; i <= 2880; i++) {
+      context.mock.timers.tick(i ? 30_000 : 0)
+      await setImmediate()
+    }
+    context.diagnostic(`24h after startup: ${checks.length - 1} synopsis checks`)
+    assert.deepEqual(checks.slice(0, 7), [0, 30_000, 90_000, 210_000, 450_000, 750_000, 1_050_000])
+    assert.equal(checks.length, 291)
+  } finally {
+    await worker.onModuleDestroy()
+  }
+  context.mock.timers.tick(300_000)
+  await setImmediate()
+  assert.equal(checks.length, 291)
+})
+
+test('synopsis checks respect retry, provider and database waits and reset after work', async context => {
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  const requests = context.mock.method(globalThis, 'fetch', async () => providerReply('SKIP'))
+  const { checks, queue, worker } = synopsisQueue()
+  async function advance(ms: number) {
+    const count = checks.length
+    context.mock.timers.tick(ms - 1)
+    await setImmediate()
+    assert.equal(checks.length, count)
+    context.mock.timers.tick(1)
+    await setImmediate()
+    assert.equal(checks.length, count + 1)
+  }
+  worker.onModuleInit()
+  try {
+    context.mock.timers.tick(0)
+    await setImmediate()
+    await advance(30_000)
+    queue.ready = true
+    queue.retryMs = 7_500
+    await advance(60_000)
+    assert.equal(requests.mock.callCount(), 0)
+    queue.retryMs = 0
+    await advance(7_500)
+    assert.equal(requests.mock.callCount(), 1)
+    await advance(250)
+    queue.cooldownMs = 360_000
+    await advance(30_000)
+    queue.cooldownMs = 0
+    queue.unavailable = true
+    await advance(360_000)
+    queue.unavailable = false
+    await advance(60_000)
+  } finally {
+    await worker.onModuleDestroy()
+  }
 })
 
 test('rejects an incomplete draft before asking the verifier to approve it', async () => {
@@ -242,6 +325,9 @@ test('allows subsequent titles to publish during a retry and retires the failing
   await step()
   await step()
   await step()
+  const waiting = await step()
+  assert.equal(waiting.kind, 'idle')
+  assert(waiting.retryInMs && waiting.retryInMs > 0 && waiting.retryInMs <= 30_000)
   const state = () => owner.query(`SELECT id, synopsis, synopsis_issue, synopsis_attempts,
     synopsis_next_attempt_at > now() AS waits FROM film_app.movie_catalog ORDER BY id`)
   assert.deepEqual((await state()).rows, [

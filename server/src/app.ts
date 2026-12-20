@@ -54,7 +54,7 @@ class RoomMaintenance implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     this.timer = setInterval(() => {
       if (this.running) return
-      this.running = this.rooms.maintain()
+      this.running = this.rooms.maintain(this.monitor)
         .then(overdue => this.monitor.reportRetentionBacklog(overdue))
         .catch(() => this.monitor.report('lifecycle'))
         .finally(() => { this.running = undefined })

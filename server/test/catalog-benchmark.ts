@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
-import { Socket } from 'node:net'
 import { Logger } from '@nestjs/common'
 import type { Pool } from 'pg'
 import type { RoomSnapshot } from '../../shared/rooms.js'
@@ -10,6 +9,7 @@ import { genres, type Genre, type MovieSelection } from '../../src/movie-types.j
 import { createApp } from '../src/app.js'
 import { Rooms } from '../src/rooms.js'
 import { createCatalogFixture } from './catalog-fixture.js'
+import { meter } from './database-meter.js'
 
 const warmups = 5
 const samples = 50
@@ -31,52 +31,6 @@ function report(results: Results) {
     count: rows.length,
     ...Object.fromEntries(Object.keys(rows[0]).map(field => [field, summarize(rows.map(row => row[field]))])),
   }]))
-}
-
-// The fixture is private to this process. Only the serial tests use this connection.
-// Socket counters measure real PostgreSQL protocol traffic, excluding startup and TCP overhead.
-async function meter(pool: Pool) {
-  const client = await pool.connect()
-  const { connection } = client
-  assert(connection.stream instanceof Socket && connection.stream.remoteAddress === '127.0.0.1')
-  const socket = connection.stream
-  let dbMs = 0, sql = 0, start = 0, reads = 0, catalogMs = 0, catalogBytes = 0, catalogRows = 0
-  let catalog = false, catalogQueries = 0
-  const original = client.query
-  client.query = new Proxy(original, {
-    apply(target, receiver, args) {
-      start = performance.now()
-      reads = socket.bytesRead
-      catalog = typeof args[0] === 'string' && args[0].includes("'' AS synopsis")
-      return Reflect.apply(target, receiver, args)
-    },
-  })
-  function complete() {
-    sql++
-    const elapsed = performance.now() - start
-    dbMs += elapsed
-    if (catalog) {
-      catalogQueries++
-      catalogMs += elapsed
-      catalogBytes += socket.bytesRead - reads
-    }
-  }
-  function countRows() { if (catalog) catalogRows++ }
-  connection.on('readyForQuery', complete)
-  connection.on('dataRow', countRows)
-  client.release()
-  return {
-    read() {
-      assert.equal(pool.totalCount, 1, 'Serial measurement requires a single PostgreSQL connection')
-      assert(!socket.destroyed)
-      return { dbMs, sql, dbInBytes: socket.bytesRead, dbOutBytes: socket.bytesWritten, catalogMs, catalogBytes, catalogRows, catalogQueries }
-    },
-    stop() {
-      client.query = original
-      connection.off('readyForQuery', complete)
-      connection.off('dataRow', countRows)
-    },
-  }
 }
 
 type Request = <T = RoomSnapshot>(name: string, path: string, method: string, body?: object, token?: string) => Promise<T>
@@ -119,6 +73,7 @@ async function withApp(pool: Pool, results: Results, task: (request: Request, or
         const next = db.read()
         for (const field of Object.keys(next) as (keyof typeof next)[]) row[field] = next[field] - previous[field]
         assert(row.sql > 0 && row.dbInBytes > 0)
+        if (name === 'vote' || name === 'lastVote') assert(row.lockWaitMs > 0 && row.lockHeldMs > 0)
       }
       ;(results[name] ??= []).push(row)
       return value
@@ -295,8 +250,11 @@ if (process.argv.includes('--live')) {
     await close()
   }
 } else if (process.argv.includes('--ui-ux')) {
+  const index = process.argv.indexOf('--output')
+  const path = index < 0 ? 'outputs/catalog-5000/benchmark-ui-ux.json' : process.argv[index + 1]
+  assert(path && !path.startsWith('--'), 'Expected a file path after --output')
   const output = await benchmarkUi()
-  await writeFile('outputs/catalog-5000/benchmark-ui-ux.json', JSON.stringify(output, null, 2) + '\n', 'utf8')
+  await writeFile(path, JSON.stringify(output, null, 2) + '\n', { flag: index < 0 ? 'w' : 'wx' })
 } else {
   const before = await benchmark('before')
   const after = await benchmark('after')

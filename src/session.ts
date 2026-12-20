@@ -1,5 +1,6 @@
 import type { MovieMetadataById } from '../shared/movie-metadata'
-import { isFamiliarity, isGenre, isMovie, isMovieId, isMovieMetadataById, isRecord } from './movie-data'
+import { isMovieId, movieEntry } from '../shared/movie-id'
+import { isFamiliarity, isGenre, isMovie, isMovieMetadataById, isRecord } from './movie-data'
 import { recentMovieLimit, roundSize, type Familiarity, type Movie, type MovieSelection, type Preference } from './movie-types'
 import { votes, type Vote } from './results'
 
@@ -24,7 +25,7 @@ const recentKey = 'ma-nalam-film-recent-v1'
 function readSoloHistory(): string[] {
   try {
     const saved: unknown = JSON.parse(sessionStorage.getItem(recentKey) ?? '[]')
-    if (Array.isArray(saved) && saved.length <= recentMovieLimit && saved.every(id => isMovieId(id) && id.length <= 64)) return saved
+    if (Array.isArray(saved) && saved.length <= recentMovieLimit && saved.every(isMovieId)) return saved
   } catch { /* Storage may be disabled. The current round is still available. */ }
   return []
 }
@@ -52,8 +53,8 @@ function isSession(value: unknown): value is Session {
     || new Set(movies.map(movie => movie.id)).size !== movies.length) return false
   if (stage === 'voting' ? voteCount >= movies.length : voteCount !== movies.length) return false
   return movies.slice(0, voteCount).every(({ id }) => {
-    const vote = ballots[id]
-    return Object.hasOwn(ballots, id) && typeof vote === 'string' && Object.hasOwn(votes, vote)
+    const vote = movieEntry(ballots, id)
+    return typeof vote === 'string' && Object.hasOwn(votes, vote)
   })
 }
 

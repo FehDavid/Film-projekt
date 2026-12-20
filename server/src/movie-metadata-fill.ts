@@ -1,6 +1,7 @@
 import type { Pool } from 'pg'
 import { withTransaction } from './database-transaction.js'
 import { isRecord } from '../../src/movie-data.js'
+import { isMovieId } from '../../shared/movie-id.js'
 import type { MovieMetadata } from '../../shared/movie-metadata.js'
 import {
   isImdbRating, isReelDbImdbId, readReelDbPosterUrl, requestReelDbMetadata, type FieldFailure,
@@ -131,7 +132,7 @@ function readProposals(preview: unknown): ({ movieId: string; imdbId: string } &
   return preview.entries.flatMap(entry => {
     if (entry.outcome !== 'available' && entry.proposed === null) return []
     const { imdbId, movieId, proposed, stored } = entry
-    if (entry.outcome !== 'available' || typeof movieId !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(movieId)
+    if (entry.outcome !== 'available' || !isMovieId(movieId)
       || !isRecord(proposed) || !isRecord(stored)) throw invalid()
 
     const posterUrl = readReelDbPosterUrl(proposed.posterUrl, imdbId)

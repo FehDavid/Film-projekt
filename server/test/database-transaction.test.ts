@@ -137,7 +137,7 @@ test('connection loss interrupts the synopsis quota wait without issuing a provi
   let checks = 0
   const { client, pool, statements, checkRelease } = fixture(sql => {
     if (sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: true }] }
-    if (sql.includes('SELECT id, imdb_id')) return { rows: [{ id: 'a', synopsis_attempts: 0 }] }
+    if (sql.includes('SELECT id, imdb_id')) return { rows: [{ id: 'a', synopsis_attempts: 0, retry_ms: 0 }] }
     if (sql.includes('pacific_clock') && ++checks === 2) {
       setImmediate(() => client.emit('error', lost))
       return { rows: [{ wait_ms: 1000 }] }

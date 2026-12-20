@@ -1,5 +1,6 @@
 import { HttpException, HttpStatus } from '@nestjs/common'
 import { createHash } from 'node:crypto'
+import { isMovieId } from '../../shared/movie-id.js'
 import { roomCodePattern, type RoomErrorCode, type StartRoomRequest } from '../../shared/rooms.js'
 import { genres } from '../../src/catalog.js'
 import type { Genre, Preference } from '../../src/catalog.js'
@@ -60,7 +61,7 @@ export function readSocketAuth(auth: unknown): { code: string; hash: string } {
 }
 
 export function readMovieId(value: unknown): string {
-  if (typeof value !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(value)) throw new RoomError('INVALID_INPUT')
+  if (!isMovieId(value)) throw new RoomError('INVALID_INPUT')
   return value
 }
 

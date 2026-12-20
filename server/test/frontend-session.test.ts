@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { movieEntries } from '../../shared/movie-id.js'
 import { beginVoting, loadSession, newSession, recentSoloMovieIds, saveSession } from '../../src/session.js'
 
 import { catalog } from '../../src/catalog.js'
+import { requestSoloRound } from '../../src/movie-api.js'
+import { getResults, type Vote } from '../../src/results.js'
+import { invalidMovieIds, validMovieIds } from './movie-id-cases.js'
 
 const legacyRound = { movies: catalog.slice(0, 10), expanded: false }
 
@@ -23,6 +27,44 @@ function mockSessionStorage() {
     else Reflect.deleteProperty(globalThis, 'sessionStorage')
   }
 }
+
+test('solo movie IDs survive metadata parsing, votes, storage and history', async context => {
+  context.after(mockSessionStorage())
+  const movies = validMovieIds.map((id, index) => ({ ...catalog[index], id, synopsis: 'Story' }))
+  const metadata = Object.fromEntries(movies.map(({ id }, i) => [id, { posterUrl: 'https://example.org/' + id, imdbRating: i + 1 }]))
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ movies, expanded: false, metadata }))
+  const preference = { genres: ['comedy' as const], familiarity: 'any' as const }
+  const selection = await requestSoloRound(preference, new AbortController().signal)
+  assert.ok(selection?.metadata)
+  const session = await beginVoting({ ...newSession(), preference }, 0, selection)
+  assert.deepEqual(recentSoloMovieIds(), validMovieIds)
+  for (const id of validMovieIds) {
+    assert.ok(Object.hasOwn(selection.metadata, id))
+    assert.equal(selection.metadata[id].imdbRating, metadata[id].imdbRating)
+    session.ballots = movieEntries<Vote>(session.ballots, { [id]: 'watch' })
+    if (Object.keys(session.ballots).length === movies.length) session.stage = 'results'
+    saveSession(session)
+    const saved = loadSession()!
+    assert.deepEqual(saved.ballots, { ...session.ballots })
+    assert.equal(saved.metadata?.[id].imdbRating, metadata[id].imdbRating)
+  }
+  assert.equal(getResults(movies, [{ name: 'A', votes: loadSession()!.ballots }]).completed, 1)
+})
+
+test('invalid movie IDs cannot enter solo rounds, saved sessions or history', async context => {
+  context.after(mockSessionStorage())
+  const preference = { genres: ['comedy' as const], familiarity: 'any' as const }
+  const movies = legacyRound.movies.map(movie => ({ ...movie, synopsis: 'Story' }))
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ movies, expanded: false,
+    metadata: Object.fromEntries(movies.map(({ id }) => [id, { posterUrl: 'https://example.org/poster', imdbRating: 8 }])) }))
+  for (const id of invalidMovieIds) {
+    movies[0].id = id
+    assert.equal(await requestSoloRound(preference, new AbortController().signal), undefined, id)
+    saveSession(await beginVoting({ ...newSession(), preference }, 0, { movies, expanded: false }))
+    assert.equal(loadSession(), null, id)
+    assert.deepEqual(recentSoloMovieIds(), [], id)
+  }
+})
 
 test('returning home retains the last 50 solo film IDs without retaining the old ballot', async context => {
   context.after(mockSessionStorage())

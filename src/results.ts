@@ -1,3 +1,4 @@
+import { movieEntry } from '../shared/movie-id.js'
 import type { MovieMetadataById } from '../shared/movie-metadata.js'
 import type { Movie } from './movie-types.js'
 
@@ -34,7 +35,7 @@ export interface RoundResult {
 
 // Only reorder the displayed films. Votes still determine the shortlist and shared ranks.
 export function orderForDisplay(shortlist: readonly RankedMovieResult[], metadata: MovieMetadataById) {
-  const rating = (entry: RankedMovieResult) => metadata[entry.movie.id]?.imdbRating ?? -1
+  const rating = (entry: RankedMovieResult) => movieEntry(metadata, entry.movie.id)?.imdbRating ?? -1
   return [...shortlist].sort((a, b) => a.rank - b.rank || rating(b) - rating(a))
 }
 
@@ -48,7 +49,7 @@ function compareResults(a: MovieResult, b: MovieResult): number {
 
 export function getResults(movies: Movie[], ballots: Ballot[]): RoundResult {
   const completeBallots = ballots.filter((ballot) =>
-    movies.every((movie) => Object.hasOwn(votes, ballot.votes[movie.id])),
+    movies.every(({ id }) => Object.hasOwn(ballot.votes, id) && Object.hasOwn(votes, ballot.votes[id])),
   )
   const completed = completeBallots.length
   const ranked = movies.map((movie) => {

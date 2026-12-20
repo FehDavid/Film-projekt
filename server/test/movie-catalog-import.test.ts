@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { catalog, roundSize, selectMovies, type Genre, type Movie } from '../../src/catalog.js'
 import { catalogCoverage, selectCatalogMovies, wikidataGenres, type CatalogImportMovie, type WikidataBinding } from '../src/movie-catalog-import.js'
+import { invalidMovieIds, validMovieIds } from './movie-id-cases.js'
 
 test('catalog approval fingerprints structure while preserving genre display order', async () => {
   const { catalogFingerprint } = await import('../src/movie-catalog-refresh.js')
@@ -240,6 +241,15 @@ test('add-only selection omits transitive archived aliases while retaining activ
   ], 3, 2025, [active, archived], new Set(), { addOnly: true })
 
   assert.deepEqual(movies.map(({ imdbId }) => imdbId), [active.imdbId, unrelated])
+})
+
+test('catalog import enforces database movie IDs before writing', async () => {
+  const { validateMovieCatalog } = await import('../src/movie-catalog-refresh.js')
+  const known = { ...selectCatalogMovies([], 1).movies[0], genres: Object.keys(wikidataGenres) as Genre[], familiarity: 'known' as const }
+  const hidden = { ...known, imdbId: 'tt12345923', familiarity: 'hidden' as const }
+  const validate = (id: string) => validateMovieCatalog([known, { ...hidden, id }], 2, 1)
+  for (const id of validMovieIds) assert.doesNotThrow(() => validate(id))
+  for (const id of invalidMovieIds) assert.throws(() => validate(id), /Invalid movie ID/)
 })
 
 test('add-only review verifies membership and previews exact added and revised movie data', async () => {

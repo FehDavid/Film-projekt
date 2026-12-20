@@ -34,9 +34,17 @@ export class ErrorMonitor {
   }
 
   report(category: ErrorCategory, requestId?: string): void {
+    this.record(category, requestId ? { requestId } : {})
+  }
+
+  reportRoomFailure(roomId: string): void {
+    this.record('lifecycle', { roomId })
+  }
+
+  private record(category: ErrorCategory, context: { requestId?: string; roomId?: string }): void {
     const now = this.now()
     const timestamp = new Date(now).toISOString()
-    this.log({ event: 'service_error', category, timestamp, ...(requestId && { requestId }) })
+    this.log({ event: 'service_error', category, timestamp, ...context })
     let slot = this.windows.get(category)
     if (!slot || now - slot.started >= windowMs) {
       slot = { started: now, failures: 0, lastAlert: slot?.lastAlert ?? -Infinity }

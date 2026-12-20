@@ -93,6 +93,90 @@ async function requestMetadata(ids: readonly string[] = ['arrival', 'inception',
   return response.json()
 }
 
+test('an idle day scans the catalog once at startup and 96 times on schedule', async context => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  const scans: number[] = []
+  let checks = 0
+  const client = Object.assign(new EventEmitter(), { query: async () => ({ rows: [] }), release() {} })
+  const pool = {
+    query: async () => { scans.push(Date.now()) },
+    connect: async () => { checks++; return client },
+  } as unknown as Pool
+  const store = new MovieMetadataStore(pool, apiKey, async () => assert.fail(), true)
+  store.onModuleInit()
+  try {
+    await setImmediate()
+    for (let i = 0; i < 2880; i++) {
+      context.mock.timers.tick(30_000)
+      await setImmediate()
+    }
+    context.diagnostic(`24h after startup: ${scans.length - 1} full scans, ${checks - 1} queue checks`)
+    assert.equal(checks, 2881)
+    assert.equal(scans.length, 97)
+    assert.deepEqual(scans, Array.from({ length: 97 }, (_, i) => i * 900_000))
+  } finally {
+    await store.onModuleDestroy()
+  }
+  context.mock.timers.tick(900_000)
+  await setImmediate()
+  assert.equal(checks, 2881)
+  assert.equal(scans.length, 97)
+})
+
+test('a long job wait and early wakes never postpone the catalog deadline', async context => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  const scans: number[] = []
+  const client = Object.assign(new EventEmitter(), {
+    query: async () => ({ rows: [{ wait_ms: 3_600_000 }] }), release() {},
+  })
+  const pool = {
+    query: async () => { scans.push(Date.now()) },
+    connect: async () => client,
+  } as unknown as Pool
+  const store = new MovieMetadataStore(pool, apiKey, async () => assert.fail(), true)
+  store.onModuleInit()
+  try {
+    await setImmediate()
+    context.mock.timers.tick(899_999)
+    for (let i = 0; i < 100; i++) store.wake()
+    await setImmediate()
+    assert.deepEqual(scans, [0])
+    context.mock.timers.tick(1)
+    await setImmediate()
+    assert.deepEqual(scans, [0, 900_000])
+  } finally {
+    await store.onModuleDestroy()
+  }
+})
+
+test('a continuously busy metadata queue runs a due scan between lookups', async context => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  context.mock.timers.enable({ apis: ['Date'], now: 0 })
+  const lookupsAtScan: number[] = []
+  let lookups = 0
+  const pool = {
+    query: (sql: string, values: unknown[]) => {
+      lookupsAtScan.push(lookups)
+      return runtime.query(sql, values)
+    },
+    connect: () => runtime.connect(),
+  } as unknown as Pool
+  const store = new MovieMetadataStore(pool, apiKey, async input => {
+    const imdb = new URL(String(input)).searchParams.get('imdb')!
+    if (++lookups === 1) context.mock.timers.tick(900_000)
+    return Response.json({ ids: { imdb }, type: 'movie' })
+  }, true)
+  store.onModuleInit()
+  try {
+    await eventually(async () => lookups === 3)
+    assert.deepEqual(lookupsAtScan, [0, 1])
+  } finally {
+    await store.onModuleDestroy()
+  }
+})
+
 test('metadata worker retries failed prefills every ten seconds despite repeated wakes', async context => {
   const { MovieMetadataStore } = await import('../src/movie-metadata.js')
   context.mock.timers.enable({ apis: ['setTimeout'] })
@@ -480,6 +564,32 @@ test('processes queued source recovery for an already cached title and records v
     assert.deepEqual(report.genreDisagreements.map(movie => movie.evidenceOnly), [['animation']])
     assert.equal(report.missingDuration.find(movie => movie.imdb_id === 'tt2543164')?.evidenceMinutes, 95)
     assert.equal((await requestMetadata(['arrival'])).arrival.imdbRating, 8.2)
+  } finally {
+    await store.onModuleDestroy()
+  }
+})
+
+test('exhausted background quota does not hide round retries or expiring leases', async () => {
+  const { MovieMetadataStore } = await import('../src/movie-metadata.js')
+  await owner.query(`INSERT INTO film_app.reeldb_requests (requested_at)
+    SELECT now() - interval '1 hour' FROM generate_series(1, 900)`)
+  await owner.query(`INSERT INTO film_app.movie_metadata_jobs
+      (movie_id, round_priority, attempts, available_at, lease_token, leased_until) VALUES
+    ('the-matrix', false, 0, now(), NULL, NULL),
+    ('arrival', true, 1, now() + interval '300 milliseconds', NULL, NULL),
+    ('inception', true, 0, now(), gen_random_uuid(), now() + interval '600 milliseconds')`)
+  const requests: string[] = []
+  const store = new MovieMetadataStore(runtime, apiKey, async input => {
+    const imdb = new URL(String(input)).searchParams.get('imdb')!
+    requests.push(imdb)
+    return Response.json({ ids: { imdb }, type: 'movie' })
+  }, true)
+  store.onModuleInit()
+  try {
+    await eventually(async () => (await owner.query(
+      'SELECT 1 FROM film_app.movie_metadata_jobs WHERE round_priority')).rowCount === 0)
+    assert.deepEqual(requests, ['tt2543164', 'tt1375666'])
+    assert.equal((await owner.query('SELECT 1 FROM film_app.reeldb_requests')).rowCount, 902)
   } finally {
     await store.onModuleDestroy()
   }

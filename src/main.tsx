@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from 'react'
 import { createRoot } from 'react-dom/client'
+import { movieEntries, movieEntry } from '../shared/movie-id'
 import { ArrowLeft, Check, ChevronDown, ChevronUp, Clock3, Copy, MinusCircle, Plus, UserRound, X } from 'lucide-react'
 import type { MovieMetadata as ProviderMovieMetadata, MovieMetadataById } from '../shared/movie-metadata'
 import type { RoomErrorCode, RoomParticipant, RoomSnapshot, RoundSnapshot } from '../shared/rooms'
@@ -11,6 +12,7 @@ import {
   removeLobbyParticipant, removeRoundParticipant, restartRoom, RoomError, setRoomNickname, startRoom, submitRoomPreference, submitRoomVote,
 } from './room-api'
 import { terminalRoomError, useRoomUpdates, type TerminalRoomError } from './room-updates'
+import { reconcileRoomSnapshot } from './room-snapshot'
 import { beginVoting, loadSession, newSession, recentSoloMovieIds, saveSession, type PlayMode, type Session } from './session'
 import { AppErrorBoundary } from './app-error-boundary'
 import '@fontsource/barlow-condensed/latin-700.css'
@@ -389,7 +391,7 @@ function FilmFlow({ session, update, home }: FlowProps) {
     if (!movie) return
     if (currentIndex + 1 === movies.length) setResultOffset(offset)
     update({
-      ...session, ballots: { ...ballots, [movie.id]: vote },
+      ...session, ballots: movieEntries(ballots, { [movie.id]: vote }),
       stage: currentIndex + 1 < movies.length ? 'voting' : 'results',
     })
   }
@@ -411,7 +413,7 @@ function FilmFlow({ session, update, home }: FlowProps) {
       {voting && movies[currentIndex] && <>
         <FlowHeader title="Szavazz a filmekre" />
         <Progress value={currentIndex + 1} total={movies.length} label="film" context="Egyéni válogatás" />
-        <MovieCard key={movies[currentIndex].id} movie={movies[currentIndex]} metadata={metadata[movies[currentIndex].id]}
+        <MovieCard key={movies[currentIndex].id} movie={movies[currentIndex]} metadata={movieEntry(metadata, movies[currentIndex].id)}
           opening={currentIndex === 0 && offset === introOffset} posterFailed={posterFailed} />
         <VoteControls key={`vote-${movies[currentIndex].id}`} onConfirm={castVote} last={currentIndex === movies.length - 1} />
         {expanded && currentIndex === 0 && <p className="flow-alert">Kibővítettük a válogatást, hogy tíz különböző filmből választhass.</p>}
@@ -554,7 +556,7 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
   const stage = snapshot?.stage
   const round = snapshot?.round
   const roundId = snapshot?.roundId
-  const [introRoundId, setIntroRoundId] = useState<string | null>(null)
+  const [introRoundId, setIntroRoundId] = useState(initialSnapshot?.stage === 'genres' ? initialSnapshot.roundId : null)
   const [resultRoundId, setResultRoundId] = useState<string | null>(null)
   const nextMovieId = round?.voting?.nextMovieId
   const hasGuests = snapshot?.participants.some(participant => participant.role === 'guest') ?? false
@@ -586,9 +588,12 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
     && (actionError.action !== 'preference' || screen === 'familiarity')
     && (actionError.action !== 'vote' || actionError.movieId === nextMovieId) ? actionError.message : null
 
-  const updateSnapshot = useCallback((next: RoomSnapshot, source: 'live' | 'restore' = 'restore') => {
+  const updateSnapshot = useCallback((incoming: RoomSnapshot, source: 'live' | 'restore' = 'restore') => {
     const current = appliedSnapshot.current
-    if (current && (current.revision > next.revision || (current.viewer && !next.viewer))) return
+    const next = reconcileRoomSnapshot(current, incoming)
+    if (!next) return
+    setNeedsSync(false)
+    if (next === current) return
     // A first snapshot already in voting is a resumed round.
     if (next.stage === 'genres') setIntroRoundId(next.roundId)
     if (current?.roundId !== next.roundId) setResultRoundId(null)
@@ -599,8 +604,16 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
     setSnapshot(next)
     setConfirmation(current => current?.kind === 'lobbyRemoval'
       && !next.participants.some(person => person.id === current.participantId) ? null : current)
-    setNeedsSync(false)
   }, [])
+
+  const confirmLobbyRemoval = useCallback((participant: RoomParticipant) => {
+    const room = appliedSnapshot.current
+    if (room) setConfirmation({ kind: 'lobbyRemoval', revision: room.revision,
+      participantId: participant.id, nickname: participant.nickname })
+  }, [])
+  const confirmRoundRemoval = useCallback((participant: RoomParticipant) => {
+    if (roundId) setConfirmation({ kind: 'removal', roundId, participantId: participant.id, nickname: participant.nickname })
+  }, [roundId])
 
   const getRevision = useCallback(() => appliedSnapshot.current?.revision ?? -1, [])
   const isSaving = useCallback(() => actionInFlight.current !== null, [])
@@ -862,9 +875,7 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
           <h2 id="participants-title">Résztvevők</h2>
           <span className="muted" aria-live="polite">{occupiedSeats} / 10 hely foglalt</span>
         </div>
-        <LobbyList participants={snapshot.participants} viewerId={viewer.id} host={host} busy={busy}
-          remove={participant => setConfirmation({ kind: 'lobbyRemoval', revision: snapshot.revision,
-            participantId: participant.id, nickname: participant.nickname })} />
+        <LobbyList participants={snapshot.participants} viewerId={viewer.id} host={host} busy={busy} remove={confirmLobbyRemoval} />
         {host && <div className="flow-actions">
           <button className="button primary next-action" disabled={!viewer.nickname || !hasGuests || busy} onClick={startRound}>
             {pending === 'start' ? 'Kör indítása…' : 'Kör indítása'}
@@ -876,8 +887,7 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
     {visibleError && <p className="flow-alert" role="alert">{visibleError}</p>}
     {round && viewer && (screen === 'movies' || screen === 'waiting' || (host && (screen === 'genres' || screen === 'familiarity')))
       && <RoundProgress participants={round.participants} viewerId={viewer.id} busy={busy} voting={stage === 'movies'}
-        remove={host && roundId ? participant => setConfirmation({ kind: 'removal', roundId,
-          participantId: participant.id, nickname: participant.nickname }) : undefined} />}
+        remove={host && roundId ? confirmRoundRemoval : undefined} />}
     {viewer && token && !terminal && host && roundId && <div className="flow-actions">
       <button className="button secondary" disabled={busy}
         onClick={() => setConfirmation({ kind: 'restart', roundId })}>
@@ -908,7 +918,7 @@ function RoomFlow({ code, initialSnapshot, home, solo, onVotingChange }: RoomFlo
   </main>
 }
 
-function LobbyList({ participants, viewerId, host, busy, remove }: {
+const LobbyList = memo(function LobbyList({ participants, viewerId, host, busy, remove }: {
   participants: RoomParticipant[]; viewerId: string; host: boolean; busy: boolean
   remove: (participant: RoomParticipant) => void
 }) {
@@ -958,7 +968,7 @@ function LobbyList({ participants, viewerId, host, busy, remove }: {
       </li>
     })}
   </ul>
-}
+})
 
 function confirmationText(confirmation: RoomConfirmation, completed: boolean) {
   switch (confirmation.kind) {
@@ -1028,7 +1038,7 @@ interface RoundProgressProps {
   remove?: (participant: RoundSnapshot['participants'][number]) => void
 }
 
-function RoundProgress({ participants, viewerId, busy, voting, remove }: RoundProgressProps) {
+const RoundProgress = memo(function RoundProgress({ participants, viewerId, busy, voting, remove }: RoundProgressProps) {
   const active = participants.filter(participant => !participant.removed)
   const finished = (participant: RoundSnapshot['participants'][number]) => voting ? participant.voteCompleted : participant.submitted
   const submitted = active.filter(finished).length
@@ -1064,7 +1074,7 @@ function RoundProgress({ participants, viewerId, busy, voting, remove }: RoundPr
       })}
     </ul>
   </section>
-}
+})
 
 interface SharedRoundVotingProps {
   currentIndex: number
@@ -1082,7 +1092,7 @@ function SharedRoundVoting({ round, metadata, currentIndex, opening, posterFaile
   if (movie) return <>
     <FlowHeader title="Szavazz a filmekre" />
     <Progress value={currentIndex + 1} total={movies.length} label="film" context="Közös válogatás" />
-    <MovieCard key={movie.id} movie={movie} metadata={metadata[movie.id]}
+    <MovieCard key={movie.id} movie={movie} metadata={movieEntry(metadata, movie.id)}
       opening={opening && currentIndex === 0} posterFailed={posterFailed} />
     <VoteControls key={`vote-${movie.id}`} onConfirm={onConfirm} last={currentIndex === movies.length - 1} saving={saving} />
     {round.expanded && currentIndex === 0 && <p className="flow-alert">Kibővítettük a válogatást, hogy tíz különböző filmből választhassatok.</p>}
@@ -1183,8 +1193,8 @@ function SoloResults({ session, metadata, fresh }: ResultsProps & { session: Ses
       <FlowHeader kicker="Egyéni válogatás" title="A te válogatásod" />
       {cutoffTied && <p className="result-cutoff-note muted">Azonos szavazatnál a válogatás eredeti sorrendje döntött a listára kerülésről.</p>}
     </div>
-    <ResultShortlist shortlist={shortlist} metadata={metadata} renderVotes={({ movie }) => <>
-      <p className="result-positive"><strong>{votes[ballots[movie.id]]}</strong></p>
+    <ResultShortlist shortlist={shortlist} metadata={metadata} renderVotes={({ movie, details }) => <>
+      <p className="result-positive"><strong>{votes[details[0].vote]}</strong></p>
       <ResultSynopsis synopsis={movie.synopsis} />
     </>} />
   </ResultStage>
@@ -1197,7 +1207,7 @@ function ResultShortlist({ shortlist, metadata, renderVotes }: {
 }) {
   return <ol className="result-shortlist" role="list" aria-label="Filmek rangsora">
     {orderForDisplay(shortlist, metadata).map(entry => <li key={entry.movie.id} value={entry.rank}>
-      <ResultCard result={entry} metadata={metadata[entry.movie.id]}>{renderVotes(entry)}</ResultCard>
+      <ResultCard result={entry} metadata={movieEntry(metadata, entry.movie.id)}>{renderVotes(entry)}</ResultCard>
     </li>)}
   </ol>
 }
@@ -1391,9 +1401,9 @@ function preloadPoster(original: string, priority: 'high' | 'low', finish: (load
 function useVotingPosters(roundKey: string | number | null, movies: Movie[], index: number, metadata: MovieMetadataById) {
   const [readyRound, setReadyRound] = useState<string | number | null>(null)
   const [failed, setFailed] = useState<string[]>([])
-  const current = movies[index] && metadata[movies[index].id]
+  const current = movies[index] && movieEntry(metadata, movies[index].id)
   const first = index === 0 ? current?.posterUrl : null
-  const next = movies[index + 1] && metadata[movies[index + 1].id]?.posterUrl
+  const next = movies[index + 1] && movieEntry(metadata, movies[index + 1].id)?.posterUrl
   const opening = roundKey !== null && index === 0 && readyRound !== roundKey
   const preparingPoster = opening && Boolean(first || current?.pending)
 

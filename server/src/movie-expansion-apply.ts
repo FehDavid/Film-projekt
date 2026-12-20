@@ -55,12 +55,15 @@ function validGenres(values: ExpansionMovie['genres']) {
 function validateSelection(movies: readonly ExpansionMovie[], release: boolean) {
   validateMovieCatalog(movies, release ? 4991 : catalogTarget)
   const synopses = new Set<string>()
+  const posters = new Map<string, string>()
+  const titles = new Map<string, string>()
+  let known = 0
   const year = new Date().getUTCFullYear()
   for (const movie of movies) {
-    const { id, imdbId, title, synopsis, posterUrl, imdbRating, familiarity, evidence } = movie
+    const { imdbId, title, synopsis, posterUrl, imdbRating, familiarity, evidence } = movie
     if (release && omissions.includes(imdbId)) throw new Error(`Excluded movie: ${imdbId}.`)
     const { evidenceDuration, evidenceGenres } = details(movie)
-    if (typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(id) || !isReelDbImdbId(imdbId)
+    if (!isReelDbImdbId(imdbId)
       || typeof title !== 'string' || !title || title !== title.trim() || title.includes('\0')
       || movie.year > year || !validGenres(movie.genres) || (familiarity !== 'known' && familiarity !== 'hidden')
       || !posterUrl || readReelDbPosterUrl(posterUrl, imdbId) !== posterUrl || !isImdbRating(imdbRating)
@@ -70,11 +73,20 @@ function validateSelection(movies: readonly ExpansionMovie[], release: boolean) 
       || (evidenceDuration !== null && (!Number.isInteger(evidenceDuration) || evidenceDuration < 1 || evidenceDuration > 1440))) {
       throw new Error(`Invalid or incomplete movie card: ${imdbId}.`)
     }
+    if (synopsis.length > 320) throw new Error(`Synopsis exceeds 320 characters: ${imdbId}.`)
+    const samePoster = posters.get(posterUrl)
+    if (samePoster) throw new Error(`Duplicate poster URL: ${samePoster}, ${imdbId}.`)
+    posters.set(posterUrl, imdbId)
+    const titleKey = title.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') + ':' + movie.year
+    const sameTitle = titles.get(titleKey)
+    if (sameTitle) throw new Error(`Duplicate title and year: ${sameTitle}, ${imdbId}.`)
+    titles.set(titleKey, imdbId)
     const normalized = synopsis.trim().replace(/\s+/g, ' ').normalize()
     if (synopses.has(normalized)) throw new Error(`Duplicate synopsis: ${imdbId}.`)
     synopses.add(normalized)
+    if (familiarity === 'known') known++
   }
-  if (movies.filter(movie => movie.familiarity === 'known').length !== (release ? 2496 : catalogTarget / 2)) {
+  if (known !== (release ? 2496 : catalogTarget / 2)) {
     if (release) throw new Error('Expected 2496 known and 2495 hidden movies.')
     throw new Error('The expanded catalog must have equal numbers of known and hidden movies.')
   }

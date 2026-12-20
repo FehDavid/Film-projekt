@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { MovieMetadataById } from '../shared/movie-metadata'
-import { isMovie, isMovieId, isRecord } from './movie-data'
+import { isMovieId, movieEntries, movieEntry } from '../shared/movie-id'
+import { isMovie, isRecord } from './movie-data'
 import { roundSize, type Movie, type MovieSelection, type Preference } from './movie-types'
 import { requestDeadline } from './request-deadline'
 
@@ -42,7 +43,7 @@ export async function requestSoloRound(
       if (!isRecord(data.metadata)) return
       const metadata = readMetadata(data.metadata, data.movies.map(movie => movie.id))
       if (!data.movies.every(movie => {
-        const entry = metadata[movie.id]
+        const entry = movieEntry(metadata, movie.id)
         return movie.synopsis.trim() && entry?.posterUrl?.startsWith('https://')
           && entry.imdbRating !== null && entry.imdbRating >= 1 && entry.imdbRating <= 10
       })) return
@@ -76,9 +77,9 @@ async function fetchMetadata(ids: string[], signal: AbortSignal): Promise<MovieM
 }
 
 function readMetadata(data: Record<string, unknown>, ids: string[]): MovieMetadataById {
-  const metadata: MovieMetadataById = {}
+  const metadata: MovieMetadataById = movieEntries()
   for (const id of ids) {
-    const entry = data[id]
+    const entry = movieEntry(data, id)
     if (!isRecord(entry)) continue
     metadata[id] = {
       posterUrl: typeof entry.posterUrl === 'string' ? entry.posterUrl : null,
@@ -93,7 +94,10 @@ export function useRoundMetadata(
   movies: readonly Movie[] | undefined, roundKey: number | string | null, initial?: MovieMetadataById,
 ) {
   const idsKey = movies ? [...new Set(movies.map(movie => movie.id).filter(isMovieId))].slice(0, roundSize).join(',') : ''
-  const pendingKey = initial ? idsKey.split(',').filter(id => !initial[id] || initial[id].pending).join(',') : idsKey
+  const pendingKey = initial ? idsKey.split(',').filter(id => {
+    const entry = movieEntry(initial, id)
+    return !entry || entry.pending
+  }).join(',') : idsKey
   const [metadata, setMetadata] = useState<{ idsKey: string; roundKey: number | string; data: MovieMetadataById }>()
 
   useEffect(() => {
@@ -117,12 +121,18 @@ export function useRoundMetadata(
       loading = false
       if (signal.aborted) return
       if (incoming) {
-        const changes = Object.fromEntries(pendingIds.map(id => [id, incoming[id] ?? { posterUrl: null, imdbRating: null }]))
-        setMetadata(previous => ({ idsKey, roundKey: activeRound, data: {
-          ...(previous?.idsKey === idsKey && previous.roundKey === activeRound ? previous.data : {}), ...changes,
-        } }))
-
-        const stillPending = pendingIds.filter(id => incoming[id]?.pending)
+        const changes: MovieMetadataById = movieEntries()
+        const stillPending: string[] = []
+        for (const id of pendingIds) {
+          const entry = movieEntry(incoming, id)
+          changes[id] = entry ?? { posterUrl: null, imdbRating: null }
+          if (entry?.pending) stillPending.push(id)
+        }
+        setMetadata(previous => ({
+          idsKey, roundKey: activeRound,
+          data: previous?.idsKey === idsKey && previous.roundKey === activeRound
+            ? movieEntries(previous.data, changes) : changes,
+        }))
         if (stillPending.length < pendingIds.length) delay = metadataPollDelay
         pendingIds = stillPending
       }
@@ -148,9 +158,9 @@ export function useRoundMetadata(
   }, [idsKey, roundKey, pendingKey])
 
   if (!metadata || metadata.roundKey !== roundKey || metadata.idsKey !== idsKey) return initial ?? {}
-  const data = { ...initial }
+  const data = movieEntries(initial)
   for (const [id, entry] of Object.entries(metadata.data)) {
-    const seed = initial?.[id]
+    const seed = movieEntry(initial, id)
     if (seed && !seed.pending) continue
     data[id] = { ...entry, posterUrl: entry.posterUrl ?? seed?.posterUrl ?? null,
       imdbRating: entry.imdbRating ?? seed?.imdbRating ?? null }
