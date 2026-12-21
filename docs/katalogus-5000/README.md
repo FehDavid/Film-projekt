@@ -39,10 +39,10 @@ Az eredeti 5000-es tervből öt hely üresen maradt, négy új címet kihagytunk
 - [x] Új egyéni és társas körbe csak aktív, kitöltött adatlap kerülhet. A poszter és az IMDb-pontszám ugyanahhoz a filmhez és IMDb-azonosítóhoz tartozzon. Hiány esetén a pótlást követő új válogatás már felhasználhatja a filmet.
 - [x] Ha tíznél kevesebb film választható, a rendszer újrapróbálható hibát jelez. A már elindult szavazások listája megmarad.
 
-A képek tényleges elérhetőségét külön ellenőrzi az `npm.cmd run movies:catalog:expand -- posters --refresh` parancs. Megszakítás után a `--refresh` elhagyásával folytatható. Az eredmény helyi jelentés. Egy hibásnak jelzett hivatkozást javítani kell, vagy a filmet inaktiválni. Szavazáskor nincs külső képellenőrzés.
+Az adatbázis aktív filmjeinek posztereit teljesen letölti és dekódolja az `npm.cmd run movies:catalog:expand -- posters --refresh` parancs. Megszakítás után a `--refresh` elhagyásával folytatható. Az eredmény helyi jelentés. Egy hibásnak jelzett hivatkozást javítani kell, vagy a filmet inaktiválni. Szavazáskor nincs külső képellenőrzés.
 
 - [x] A táblázat három hiányos filmjét archiváltuk.
-- [x] Mind a 4991 aktív film poszterének elérhetőségét és képtípusát ellenőriztük. Az átmenetileg elérhetetlen kép az újabb ellenőrzésen átment.
+- [x] Mind a 4991 aktív film poszterének elérhetőségét és képtípusát ellenőriztük. 2026. december 21-én a mentett kiadás mind a 4991 különböző képét sikerült teljesen dekódolni.
 - [x] A *Jó utat a tudatmódosítók világában!* játékideje a tárolt forrás és a szerkesztői javítás szerint 85 perc. A próbaimport a 125 perces értéket javította.
 Külön pótlást nem keresünk.
 
@@ -121,7 +121,7 @@ A `status` az eredeti gyűjtési célt mutatja. A decemberi csomaghoz a `npm.cmd
 
 #### Kiadás előtti poszterellenőrzés
 
-A projekt gyökeréből futtasd a következő parancsokat. A helyi előnézethez és a képek ellenőrzéséhez nincs szükség adatbázis-kapcsolatra.
+A projekt gyökeréből futtasd a következő parancsokat. A képek dekódolásához a fejlesztői függőségek között szereplő `sharp` szükséges (`npm.cmd ci --include=dev`). A helyi előnézethez és a képek ellenőrzéséhez nincs szükség adatbázis-kapcsolatra.
 
 ```powershell
 npm.cmd run movies:catalog:expand -- preview
@@ -129,14 +129,14 @@ npm.cmd run movies:catalog:expand -- posters --release
 npm.cmd run movies:catalog:expand -- preview
 ```
 
-Az első előnézet elkészíti a teljes kiadási listát az `outputs/catalog-5000/` mappában. Ha a `posters.json` még hiányzik, mind a 4991 cím függőben lesz. A második előnézetben ellenőrizd a négy darabszámot.
+Az első előnézet elkészíti a teljes kiadási listát az `outputs/catalog-5000/` mappában. A régi `posters.json` csak a fájlok fejlécét igazolta. A vizsgálat az eredményeket külön, a `posters-v2.json` fájlba menti. Amíg ez hiányzik, mind a 4991 cím függőben van. A második előnézetben ellenőrizd a négy darabszámot.
 
 | Mező | Jelentés | Teendő |
 |---|---|---|
-| `ok` | A kép ellenőrzése sikerült | A decemberi kiadásnál az elvárt érték 4991. |
+| `ok` | Teljesen dekódolt, egyképes JPEG, PNG vagy WebP, legfeljebb 8 MiB és 8 millió képpont | A decemberi kiadásnál az elvárt érték 4991. |
 | `pending` | Még nincs eredmény az adott URL-hez | Futtasd újra a `posters --release` parancsot. |
 | `retry` | Átmeneti hiba vagy nem igazolható képformátum | Próbáld újra, tartós hiba esetén ellenőrizd a képet. |
-| `broken` | Hibás vagy megszűnt hivatkozás | Javítsd a forrásadatot, majd készíts új előnézetet. |
+| `broken` | Hibás hivatkozás, sérült, túl nagy vagy nem támogatott kép | Javítsd a forrásadatot, majd készíts új előnézetet. |
 
 Megszakítás után a `posters --release` kihagyja az elmentett `ok` címeket. A `--release` elhagyásával az adatbázis aktív filmjeit vizsgálod. Mindkét mód ugyanazt a gyorsítótárat használja. A `--refresh` üres eredménylistával indítja újra a vizsgálatot, ezért a korábbi listát az első mentés felülírja. Egyszerre egy ellenőrzést futtass.
 

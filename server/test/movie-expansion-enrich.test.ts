@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import sharp from 'sharp'
 import { enrich, lastQuota, publishedFirst, workbookCount, type Results } from '../src/movie-expansion-enrich.js'
 
 test('the 1004-row third workbook can be exported before the separate replacements', () => {
@@ -40,9 +41,10 @@ for (const [status, remaining, target, reason] of [
     const results: Results = new Map()
     const imdb = queue[0].imdbId
     const poster = 'https://image.reeldb.io/' + imdb + '.jpg'
+    const jpeg = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).jpeg().toBuffer()
     const run = await enrich(dir, 'secret-fixture-key', queue, 2, results, async input => {
       if (String(input) === poster) {
-        return new Response(new Uint8Array([255,216,255,0,0,0,0,0,0,0,0,0]), {
+        return new Response(new Uint8Array(jpeg), {
           headers: { 'content-type': 'image/jpeg' },
         })
       }

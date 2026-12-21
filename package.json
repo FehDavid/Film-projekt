@@ -21,7 +21,8 @@
     "movies:synopsis:recover": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/recover-movie-synopses.ts",
     "movies:catalog:audit": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/report-movie-catalog-quality.ts",
     "movies:metadata:fill": "tsx --tsconfig server/tsconfig.json --env-file-if-exists=server/.env server/scripts/fill-movie-metadata.ts",
-    "test:all": "node server/scripts/test-all.mjs",
+    "typecheck:tests": "tsc -p server/tsconfig.test.json",
+    "test:all": "npm run typecheck:tests && node server/scripts/test-all.mjs",
     "test:catalog": "tsx --tsconfig server/tsconfig.json --test server/test/movie-catalog-import.test.ts server/test/movie-catalog-wikidata.test.ts server/test/movie-expansion-enrich.test.ts server/test/movie-selection.test.ts server/test/movie-series.test.ts",
     "test:rooms": "tsx --tsconfig server/tsconfig.json --test --test-concurrency=1 server/test/database-transaction.test.ts server/test/rooms.test.ts server/test/room-lifecycle.test.ts",
     "test:security": "tsx --tsconfig server/tsconfig.json --test server/test/production-http.test.ts server/test/room-api.test.ts server/test/room-rate-limits.test.ts server/test/room-security.test.ts server/test/room-socket-auth.test.ts server/test/frontend-session.test.ts server/test/room-updates.test.ts",
@@ -56,6 +57,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "embedded-postgres": "^19.0.0-beta.20",
+    "sharp": "^0.34.5",
     "tsx": "^4.23.15",
     "typescript": "^5.7.0",
     "vite": "^6.4.0"

@@ -8,7 +8,9 @@ Az egyéni és a társas játékhoz is szükség van a NestJS szerverre. A katal
 
 A **Társasággal filmezünk** kiválasztása után a házigazda a **Szoba létrehozása** gombbal nyit várószobát. A négybetűs szobakódot bemondhatja vagy a kódra koppintva kimásolhatja. A **Link másolása** továbbra is a teljes meghívólinket másolja.
 
-Vendégként nyisd meg a meghívólinket, vagy válaszd a **Társasággal filmezünk** → **Csatlakozás kóddal** lehetőséget. Írd be vagy illeszd be a négy betűt, majd add meg a beceneved. A kis- és nagybetűk egyaránt működnek. A várószobába legfeljebb kilenc vendég léphet be a házigazda mellé. A kód az új kör indításakor megmarad, a szoba törlésekor vagy lejáratakor érvényét veszti.
+Vendégként nyisd meg a meghívólinket, vagy írd be a négybetűs szobakódot a kezdőlapon, a **Csatlakozás kóddal** résznél. A kódot egyben is beillesztheted. Nyomd meg a **Tovább** gombot vagy az Entert, add meg a beceneved, majd válaszd a **Csatlakozás** gombot. Ha javítanád a kódot, a **Vissza** gombbal a beceneved is megmarad.
+
+A várószobába legfeljebb kilenc vendég léphet be a házigazda mellé. A kód az új kör indításakor megmarad, a szoba törlésekor vagy lejáratakor érvényét veszti.
 
 ## Hogyan áll össze a tízes lista?
 
@@ -51,7 +53,9 @@ Az [általános katalóguscél](shared/movie-catalog-policy.ts) 5000 aktív film
 
 A `--dry-run --add-count 42 --output <előnézet.json>` egy 42 új IMDb-azonosítós bővítést készít elő, nulla archiválással és visszaaktiválással. Az alkalmazáshoz add meg a mentett előnézetet `--input <előnézet.json>` kapcsolóval. A parancs abból olvassa a bővítés darabszámát és ellenőrzi az áttekintett változásokat. A régi formátumszűréssel készült v4 exportokhoz friss Wikidata-lekérés szükséges.
 
-Az új körök az 1990-től megjelent, legalább 60 perces, önálló filmek közül válogatnak. A teljesen animációs filmekhez válaszd ki az Animáció műfajt. Az igazolt élőszereplős–animációs hibridek más műfajuk alapján is bekerülhetnek. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek a `shared/catalog-exclusions.ts` fájlban szerepelnek. Az ellenőrzött adatjavításokat és a formátum miatt félretett címeket a `shared/catalog-editorial.ts` tartalmazza.
+Az új körökbe legalább 60 perces, önálló filmek kerülhetnek. Az alsó évhatár 1990. A [Letterboxd Top 500](docs/katalogus-5000/README.md#41-letterboxd-top-500) korábbi filmjei csak akkor kapnak kivételt, ha az IMDb-azonosító és az év is egyezik a [mentett listával](shared/letterboxd-500.json). A 2026. decemberi 4991 filmes kiadásban 42 ilyen cím van, a legrégebbi 1939-es.
+
+A teljesen animációs filmekhez válaszd ki az Animáció műfajt. Az igazolt élőszereplős–animációs hibridek más műfajuk alapján is bekerülhetnek. A hivatalos tiltás vagy besorolási elutasítás miatt kizárt címek a `shared/catalog-exclusions.ts` fájlban szerepelnek. Az ellenőrzött adatjavításokat és a formátum miatt félretett címeket a `shared/catalog-editorial.ts` tartalmazza.
 
 Az ellenőrzött katalógusjavításokat az `npm.cmd run movies:catalog:repair -- --dry-run --output <előnézet.json>` paranccsal lehet előnézni. A 015-ös migráció után az `npm.cmd run movies:catalog:repair -- --input <előnézet.json> --backup <mentés.json>` alkalmazza a változásokat, és megőrzi az érintett mezők korábbi értékeit. A félretett filmek adatai tárolva maradnak.
 
@@ -87,7 +91,7 @@ A `GEMINI_API_KEY` megadása esetén a generálás érvényes Gemini-beállítá
 
 ## Automatikus ellenőrzés
 
-A projekt gyökerében az `npm.cmd run test:all` sorosan lefuttatja a TypeScript-teszteket, majd a Python-teszteket. Node.js 24 és Python 3 szükséges. Windows alatt a `python`, más rendszereken a `python3` parancsot használja. A [mentett katalógusokat](docs/optimalizalas/README.md#automatikus-ellenőrzés) a futtató automatikusan felismeri. Hiányukban a kiadáshoz kötött próbák száma a `skipped` sorban látható. A típusellenőrzést és a buildet az `npm.cmd run build` indítja.
+A projekt gyökerében az `npm.cmd run test:all` először ellenőrzi a tesztek és a segédfájlok típusait, majd sorosan lefuttatja a TypeScript-teszteket, majd a Python-teszteket. Node.js 24 és Python 3 szükséges. Windows alatt a `python`, más rendszereken a `python3` parancsot használja. A [mentett katalógusokat](docs/optimalizalas/README.md#automatikus-ellenőrzés) a futtató automatikusan felismeri. Hiányukban a kiadáshoz kötött próbák száma a `skipped` sorban látható. A tesztek típusellenőrzése külön is indítható az `npm.cmd run typecheck:tests` paranccsal. Az alkalmazás típusellenőrzését és a buildet az `npm.cmd run build` indítja.
 
 Az automatikus szobatesztek az `npm.cmd run test:rooms`, a biztonsági tesztek az `npm.cmd run test:security`, a rangsorolási tesztek az `npm.cmd run test:results`, a katalógusimport és a filmadatok tesztjei az `npm.cmd run test:catalog`, illetve `npm.cmd run test:metadata` paranccsal futnak.
 

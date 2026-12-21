@@ -185,43 +185,26 @@ button[aria-pressed]:focus-visible, .next-action:focus-visible {
   button[aria-pressed="true"]::before { border-color: Highlight; }
   button[aria-pressed]:focus-visible, .next-action:focus-visible { outline-color: CanvasText; }
 }
-.home-start-slot {
+.button.home-start {
+  display: flex;
+  gap: 0.4rem;
+  width: min(100%, 18rem);
+  margin: 1rem auto 0;
+}
+.home-join { text-align: center; }
+.home-join .invite-divider { margin: 1.15rem 0 0.65rem; color: var(--muted); }
+.home-join label { font: 700 1.65rem/1.1 var(--display); cursor: text; }
+.code-entry {
   display: grid;
-  place-items: center;
-  min-height: 48px;
-  margin-top: 2rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  max-width: 23rem;
+  margin: 0.8rem auto 0;
 }
-.home-start { inline-size: min(100%, 13rem); }
-.group-actions {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.65rem;
-  place-items: stretch;
-}
-.group-actions .button { width: 100%; gap: 0.4rem; padding-inline: 0.45rem; }
-.group-actions .secondary { background: var(--surface); }
+.code-entry .button { gap: 0.45rem; }
+.code-entry .button:disabled { background: var(--background); }
 @media (prefers-reduced-motion: no-preference) {
-  .group-actions { animation: exposure 200ms ease-out; --exposure-start: 0; }
-}
-@media (max-width: 52rem) {
-  .group-actions { grid-template-columns: 1fr; }
-}
-@media (max-width: 45rem) and (max-height: 44rem) {
-  .mode-card { gap: 0.75rem; padding-block: 0.95rem; }
-  .home-start-slot { margin-top: 1rem; }
-}
-@media (45rem < width <= 62rem) and (max-height: 30rem) {
-  .home-copy { padding-block: 0.75rem; }
-  .home h1 { font-size: 2.65rem; }
-  .home-copy > p { margin-block: 0.55rem; }
-  .mode-card { gap: 0.25rem; padding-block: 0.5rem; }
-  .home-start-slot { margin-top: 0.65rem; }
-  .group-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-.home-start.primary:disabled {
-  opacity: 1;
-  color: var(--muted);
-  background: var(--surface);
-  border-color: var(--border);
+  .home-start { animation: exposure 200ms ease-out; --exposure-start: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
   button[data-pulse] { animation: confirm-selection 180ms ease-out; }
@@ -283,11 +266,13 @@ dialog p { margin-bottom: 0; line-height: 1.5; }
 
   .home {
     flex: 1;
-    --home-copy-start: min(clamp(9rem, 43vw, 13rem), max(2rem, 100svh - 33.75rem));
+    --home-copy-start: min(clamp(9rem, 43vw, 13rem), max(1rem, 100svh - 41rem));
   }
   .home-copy { width: auto; padding: var(--home-copy-start) 0.8rem 1.1rem; }
   .home h1 { font-size: clamp(3.35rem, 13vw, 5.4rem); }
   .home-copy > p { margin: 1rem 0 1.35rem; }
+  .code-entry { gap: 0.3rem; }
+  .code-entry .button { padding-inline: 0.65rem; gap: 0.3rem; }
   .home-visual { overflow: hidden; }
   .home-photo {
     position: absolute;
@@ -306,4 +291,40 @@ dialog p { margin-bottom: 0; line-height: 1.5; }
       var(--background)
     );
   }
+}
+
+@media (width > 45rem) and (max-height: 52rem) {
+  .home-copy { padding-block: 4vh; }
+  .home h1 { font-size: min(7.7vw, 13vh); }
+  .mode-card { gap: 1rem; padding-block: 1rem; }
+}
+@media (max-height: 46rem) {
+  .mode-card { gap: 0.75rem; padding-block: 0.95rem; }
+  .home-copy > p { margin-block: 0.85rem; }
+  .button.home-start { margin-top: 0.65rem; }
+  .home-join .invite-divider { margin: 0.65rem 0 0.35rem; }
+  .home-join label { font-size: 1.4rem; }
+  .code-entry { margin-top: 0.55rem; }
+}
+@media (max-height: 38rem) {
+  .mode-card { gap: 0.45rem; padding-block: 0.55rem; }
+}
+@media (orientation: landscape) and (max-height: 35rem) {
+  #root:has(> .home) .header-inner { min-height: 3.25rem; }
+  .home-copy { padding-block: 0.5rem; }
+  .home h1 { font-size: 2.35rem; }
+  .home h1 br { display: none; }
+  .home h1 em::before { content: " "; }
+  .home-copy > p { margin-block: 0.45rem; }
+  .mode-card { gap: 0.25rem; padding-block: 0.5rem; }
+}
+@media (orientation: landscape) and (max-height: 30rem) {
+  .home-join .invite-divider { display: none; }
+  .home-join { display: flex; align-items: center; gap: 0.75rem; margin-top: 0.7rem; }
+  .home-join label { flex: 0 0 min(27%, 10rem); }
+  .code-entry { flex: 1; margin: 0; }
+  .code-entry .button { padding-inline: 0.5rem; }
+}
+@media (orientation: landscape) and (max-height: 23rem) {
+  .mode-people { display: none; }
 }

@@ -6,7 +6,7 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { INestApplication } from '@nestjs/common'
 import EmbeddedPostgres from 'embedded-postgres'
@@ -1172,6 +1172,14 @@ test('upgrades existing rounds and opens voting on an already frozen movie list'
   }
 })
 
+async function restartApp(port = 0) {
+  await app!.close()
+  const { createApp } = await import('../src/app.js')
+  app = await createApp({ pool: pool!, publicOrigin })
+  await app.listen(port, '127.0.0.1')
+  baseUrl = await app.getUrl()
+}
+
 test('reconnects automatically to the same room after a graceful server restart', async () => {
   const token = newToken()
   const created = await room('POST', '', token)
@@ -1182,10 +1190,7 @@ test('reconnects automatically to the same room after a graceful server restart'
       const timeout = setTimeout(() => reject(new Error('Socket did not reconnect after restart')), 5000)
       socket.once('connect', () => { clearTimeout(timeout); resolve() })
     })
-    await app!.close()
-    const { createApp } = await import('../src/app.js')
-    app = await createApp({ pool: pool!, publicOrigin })
-    await app.listen(Number(new URL(baseUrl).port), '127.0.0.1')
+    await restartApp(Number(new URL(baseUrl).port))
     await reconnected
     assert.equal((await room('GET', `/${created.code}`, token)).viewer?.id, created.viewer?.id)
   } finally {
@@ -1250,6 +1255,60 @@ test('link and code share one guest and allow fresh joins after leaving and remo
   assert.notEqual(third.viewer?.id, second.viewer?.id)
   assert.equal(third.participants.length, 1)
   assert.equal(third.viewer?.nickname, 'Clara')
+})
+
+describe('pending guest admissions', () => {
+  // Isolate these retries from the code validation suite's per-IP request budget.
+  before(() => restartApp())
+
+  test('lookupOnly never admits a guest or discloses an unsubmitted room ID', async () => {
+    const host = newToken()
+    const { code, joinCode, revision } = await room('POST', '', host)
+    const lookup = (knownRoomCodes: string[], lookupOnly: unknown = true) => fetch(`${baseUrl}/api/rooms/join-by-code`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': newToken() },
+      body: JSON.stringify({ nickname: 'Anna', joinCode, knownRoomCodes, lookupOnly }),
+    })
+    assert.equal((await lookup([code], 'true')).status, 400)
+    assert.deepEqual(await (await lookup(['other'])).json(), { resumeCode: null })
+    assert.deepEqual(await (await lookup([code])).json(), { resumeCode: code })
+    assert.equal((await room('GET', '/' + code, host)).revision, revision)
+  })
+
+  for (const firstCode of [true, false]) {
+    test('lost join across routes, starting with ' + (firstCode ? 'code' : 'link'), async context => {
+      const host = newToken()
+      const { code, joinCode } = await room('POST', '', host)
+      const other = await room('POST', '', newToken())
+      const original = globalThis.fetch
+      let drop = true
+      context.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+        const response = await original(new URL(url, baseUrl), options)
+        if (drop && url.endsWith(firstCode ? '/join-by-code' : '/join') && response.ok) {
+          drop = false
+          await response.arrayBuffer()
+          throw new Error('Lost after commit')
+        }
+        return response
+      })
+      const enter = (byCode: boolean, name: string) => byCode ? joinRoomByCode(joinCode!, name) : joinRoom(code, name)
+      await assert.rejects(enter(firstCode, 'Anna'), { code: 'SERVICE_UNAVAILABLE' })
+      const before = await room('GET', '/' + code, host)
+      const unrelated = firstCode ? await joinRoom(other.code, 'Ben') : await joinRoomByCode(other.joinCode!, 'Ben')
+      assert.equal(unrelated.code, other.code)
+      assert.equal(unrelated.viewer?.nickname, 'Ben')
+      const recovered = await enter(!firstCode, 'Changed')
+      assert.equal(recovered.participants.length, 1)
+      assert.equal(recovered.revision, before.revision)
+      assert.equal(recovered.viewer?.id, before.participants[0].id)
+      assert.equal(recovered.viewer?.nickname, 'Anna')
+      assert.deepEqual(await enter(firstCode, 'Again'), recovered)
+      await leaveRoom(code, readRoomToken(code)!)
+      forgetRoomToken(code)
+      const fresh = await enter(firstCode, 'New')
+      assert.notEqual(fresh.viewer?.id, recovered.viewer?.id)
+      assert.equal(fresh.viewer?.nickname, 'New')
+    })
+  }
 })
 
 test('a lost code join response can be recovered once and resumed via the guest link', async context => {

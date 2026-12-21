@@ -2,16 +2,19 @@ import { useState } from 'react'
 import { Plus, UserRound } from 'lucide-react'
 import type { PlayMode } from '../session'
 import { PressButton, SelectionButton } from './Controls'
+import { CodeEntry } from './CodeJoin'
 
 // A return to Home in the same document should not replay the opening.
 let cinemaShown = false
 
-export function Home({ selectedMode, choose, onStart, creatingRoom, error }: {
+export function Home({ selectedMode, choose, onStart, creatingRoom, error, initialCode, onJoin }: {
   selectedMode: PlayMode | null
-  choose: (mode: PlayMode | 'join') => void
+  choose: (mode: PlayMode) => void
   onStart: (mode: PlayMode) => void
   creatingRoom: boolean
   error: string
+  initialCode: string
+  onJoin: (code: string) => void
 }) {
   const [photo, setPhoto] = useState<'loading' | 'reveal' | 'ready' | 'failed'>('loading')
 
@@ -34,15 +37,13 @@ export function Home({ selectedMode, choose, onStart, creatingRoom, error }: {
           <strong>Társasággal filmezünk</strong><span className="mode-count">2–10 néző</span>
         </SelectionButton>
       </div>
-      <div className={`home-start-slot${selectedMode === 'group' ? ' group-actions' : ''}`}>
-        {selectedMode === 'group' ? <>
-          <PressButton className="home-start" disabled={creatingRoom} onClick={() => onStart('group')}>
-            <Plus size={18} aria-hidden /> {creatingRoom ? 'Szoba létrehozása…' : 'Szoba létrehozása'}
-          </PressButton>
-          <button className="button secondary" disabled={creatingRoom} onClick={() => choose('join')}>Csatlakozás kóddal</button>
-        </> : <PressButton className="home-start" disabled={!selectedMode} onClick={() => onStart('solo')}>Kezdés</PressButton>}
-      </div>
+      {selectedMode && <PressButton className="home-start" disabled={creatingRoom} onClick={() => onStart(selectedMode)}>
+        {selectedMode === 'solo' ? 'Kezdés' : <>
+          <Plus size={18} aria-hidden /> {creatingRoom ? 'Szoba létrehozása…' : 'Szoba létrehozása'}
+        </>}
+      </PressButton>}
       {selectedMode === 'group' && error && <p className="flow-alert" role="alert">{error}</p>}
+      <CodeEntry initialCode={initialCode} disabled={creatingRoom} onNext={onJoin} />
     </div>
     <div className={`home-visual${photo === 'reveal' ? ' cinema-reveal' : ''}`}>
       {photo !== 'failed' && <img className="home-photo" src="./cinema.jpg" alt="Üres moziterem, a vetítő fénye a széksorok fölött"

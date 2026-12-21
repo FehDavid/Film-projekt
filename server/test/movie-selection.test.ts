@@ -54,6 +54,24 @@ test('all 100 overlapping draws fit 6/2/2 places without counting any film twice
   assert.equal(exact, 100)
 })
 
+test('a valid greedy quota split still gets repaired if fresh titles can replace all repeats', () => {
+  const history = pool('horror', 5).map((m, i): Movie => ({
+    ...m, id: 'recent-' + i, title: 'Recent ' + i, familiarity: 'hidden',
+  }))
+  const films = [...narrow.slice(0, 10), ...history, ...narrow.slice(10)]
+  const ids = history.map(m => m.id)
+  let repeated = 0
+  for (let seed = 0; seed < 100; seed++) {
+    const { movies, expanded } = selectMovies(pair, seed, films, ids)
+    assert.equal(expanded, false)
+    assert.equal(new Set(movies.map(m => m.id)).size, 10)
+    assert.equal(movies.filter(m => m.genres.includes('horror')).length, 5)
+    assert.equal(movies.filter(m => m.familiarity === 'known').length, 5)
+    if (movies.some(m => ids.includes(m.id))) repeated++
+  }
+  assert.equal(repeated, 0)
+})
+
 test('narrow draws use fresh alternatives, then the oldest necessary repeat', () => {
   const recent = narrow.slice(24).map(m => m.id)
   const newest = recent[0]

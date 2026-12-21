@@ -300,6 +300,31 @@ test('code joins retry with the same key and resume using the canonical room and
   assert.equal(calls[2].headers.get('Authorization'), `Bearer ${token}`)
 })
 
+test('an interrupted or invalid pending lookup cannot create a second join key', async context => {
+  const code = 'pending-lookup'
+  const room = { ...lobby, code, inviteUrl: `http://127.0.0.1:5173/?room=${code}` }
+  const requests: RequestInit[] = []
+  context.mock.method(globalThis, 'fetch', async (path: string, options: RequestInit) => {
+    requests.push(options)
+    if (requests.length === 1) throw new Error('lost response')
+    if (path.endsWith('/join')) return Response.json({ room, token: '3'.repeat(64) })
+    if (requests.length === 2) return new Response(null, { status: 429 })
+    return Response.json({ resumeCode: requests.length === 3 ? 'unrelated' : code })
+  })
+  await assert.rejects(joinRoomByCode('LOST', 'Anna'), serviceUnavailable)
+  await assert.rejects(joinRoom(code, 'Anna'), { code: 'RATE_LIMITED' })
+  await assert.rejects(joinRoom(code, 'Anna'), serviceUnavailable)
+  assert.deepEqual(await joinRoom(code, 'Anna'), room)
+  assert.equal(requests.length, 5)
+  for (const request of requests.slice(1, 4)) {
+    assert.deepEqual(JSON.parse(String(request.body)), {
+      nickname: 'Anna', joinCode: 'LOST', knownRoomCodes: [code], lookupOnly: true,
+    })
+  }
+  const key = (request: RequestInit) => new Headers(request.headers).get('Idempotency-Key')
+  assert.equal(key(requests[4]), key(requests[0]))
+})
+
 test('a host can return by short code without a second admission or a name change', async context => {
   const room = { ...lobby, joinCode: 'HOST' }
   const token = '1'.repeat(64)

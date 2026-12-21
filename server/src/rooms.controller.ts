@@ -34,7 +34,7 @@ export class RoomsController {
   async joinByCode(@Headers('idempotency-key') idempotencyKey: string | undefined, @RoomBody(JoinByCodeBody) body: JoinByCodeBody) {
     const nickname = readNickname(body)
     const code = await this.rooms.resolveJoinCode(body.joinCode)
-    return this.admitGuest(code, idempotencyKey, nickname, body.knownRoomCodes)
+    return this.admitGuest(code, idempotencyKey, nickname, body.knownRoomCodes, body.lookupOnly)
   }
 
   @Post(':code/join')
@@ -44,10 +44,12 @@ export class RoomsController {
     return this.admitGuest(roomCode(code), idempotencyKey, readNickname(body))
   }
 
-  private async admitGuest(roomId: string, idempotencyKey: string | undefined, nickname: string, knownRoomCodes?: string[]) {
+  private async admitGuest(roomId: string, idempotencyKey: string | undefined, nickname: string,
+    knownRoomCodes?: string[], lookupOnly = false) {
     const token = this.sessions.issue(`join:${roomId}`, idempotencyKey)
     // A match only identifies the invite. The authenticated GET still verifies membership.
     if (knownRoomCodes?.includes(roomId)) return { resumeCode: roomId }
+    if (lookupOnly) return { resumeCode: null }
     return { room: await this.rooms.join(roomId, tokenHash(token), nickname, () => this.limits.admitRoomJoin(roomId)), token }
   }
 

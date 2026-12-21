@@ -217,7 +217,9 @@ export function selectMovies(
     return publicMovie(candidate)
   }
   const selected = order.map(({ index, pool }) => ({ index, movie: take(pool) }))
-  if ((expanded || used.size < roundSize) && matching.length >= roundSize) {
+  // A valid quota split can still needlessly reuse a recent film in a scarce genre.
+  if (matching.length >= roundSize && (expanded || used.size < roundSize ||
+      selected.some(({ movie }) => movie && recent.has(movie.id)))) {
     const exact = allocateMovies(order, knownTarget, recent)
     if (exact) return { movies: exact.map(publicMovie), expanded: false }
   }

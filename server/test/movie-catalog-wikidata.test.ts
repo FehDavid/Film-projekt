@@ -197,7 +197,7 @@ test('Wikidata splits oversized release lookups and distinguishes failed batches
   t.mock.method(globalThis, 'fetch', async (_input: URL, options?: RequestInit) => {
     const query = options?.body instanceof URLSearchParams ? options.body.get('query') : null
     if (!query?.includes('MIN(YEAR(?release))')) return result([])
-    const ids = query.match(/tt\d+/g) ?? []
+    const ids: string[] = query.match(/tt\d+/g) ?? []
     if (ids.length > 15) return new Response(null, { status: 414 })
     if (ids.includes(imdbIds[0])) return new Response(null, { status: 403 })
     return result(ids.slice(1).map((id) => ({

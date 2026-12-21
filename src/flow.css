@@ -146,19 +146,23 @@
 }
 .code-join > * { max-width: 27rem; }
 .code-join .next-action { width: 100%; }
+.code-join .flow-header strong {
+  margin-left: 0.35rem;
+  letter-spacing: 0.14em;
+  color: var(--text);
+}
 .code-boxes {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   position: relative;
   container-type: inline-size;
-  width: min(100%, 20rem);
   overflow: clip;
 }
 .code-boxes span {
-  height: 4.5rem;
+  min-height: clamp(48px, 6.5vh, 3.5rem);
   background: var(--surface);
   border: 1px solid var(--border);
-  margin-inline: 0.25rem;
+  margin-inline: 0.2rem;
 }
 .code-boxes:focus-within span[data-active] {
   outline: 2px solid var(--paper);
@@ -170,11 +174,12 @@
   inset: 0;
   width: 112.5%;
   height: 100%;
+  color: var(--text);
   background: transparent;
   border: 0;
   outline: none;
   padding: 0;
-  font: 700 2rem/1 ui-monospace, monospace;
+  font: 700 1.65rem/1 ui-monospace, monospace;
   text-indent: calc(12.5cqi - 0.5ch);
   letter-spacing: calc(25cqi - 1ch);
 }

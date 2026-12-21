@@ -4,6 +4,10 @@ export type StorageArea = 'localStorage' | 'sessionStorage'
 const fallbackTokens = new Map<string, { value: string | null; persisted: boolean }>()
 const roomPrefix = 'ma-nalam-film:room:'
 const joinPrefix = 'ma-nalam-film:join-code:'
+const pendingPrefix = 'ma-nalam-film:pending-room-join:'
+const shortPendingPrefix = pendingPrefix + 'short:'
+export const pendingJoinKey = (invite: { code: string } | { joinCode: string }) =>
+  'code' in invite ? pendingPrefix + invite.code : shortPendingPrefix + invite.joinCode
 const recentKey = 'ma-nalam-film:recent-rooms'
 const roomKey = (code: string) => roomPrefix + code
 
@@ -59,6 +63,20 @@ function localKeys(prefix: string) {
 
 function recentRooms() {
   return (getToken('localStorage', recentKey) ?? '').split(',').filter(code => roomCodePattern.test(code))
+}
+
+// Keep a single nonce under the original route until admission is confirmed.
+export function pendingJoins(route: 'link' | 'short') {
+  const prefix = route === 'short' ? shortPendingPrefix : pendingPrefix
+  const pattern = route === 'short' ? /^[A-Z]{4}$/ : roomCodePattern
+  const pending = new Map<string, string>()
+  for (const key of localKeys(prefix)) {
+    const id = key.slice(prefix.length)
+    if (!pattern.test(id)) continue
+    const nonce = getToken('localStorage', key)
+    if (nonce && /^[a-f0-9]{64}$/i.test(nonce)) pending.set(id, nonce)
+  }
+  return pending
 }
 
 export function knownRoomCodes() {

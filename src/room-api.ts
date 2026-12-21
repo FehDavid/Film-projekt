@@ -1,16 +1,16 @@
-import { roomCodePattern, type RoomErrorCode, type RoomSnapshot, type StartRoomRequest } from '../shared/rooms'
+import { knownRoomCodeLimit, roomCodePattern, type RoomErrorCode, type RoomSnapshot, type StartRoomRequest } from '../shared/rooms'
 import type { Preference } from './movie-types'
 import type { Vote } from './results'
 import { isRecord } from './movie-data'
 import { requestDeadline } from './request-deadline'
 import { isRoomSnapshot, readRoomErrorCode } from './room-snapshot'
 import { forgetRoomToken, getToken, idempotencyKey, knownRoomCodes, readRoomToken, rememberRoom,
-  roomForJoinCode, setToken, type StorageArea } from './room-storage'
+  pendingJoinKey, pendingJoins, roomForJoinCode, setToken, type StorageArea } from './room-storage'
 
 export { forgetRoomToken, readRoomToken }
 
 const pendingCreateKey = 'ma-nalam-film:pending-room-create:v2'
-const pendingJoinKey = (code: string) => `ma-nalam-film:pending-room-join:${code}`
+const joinByCodePath = '/api/rooms/join-by-code'
 const roomRequestTimeout = 8000
 // All room snapshots share one source limit, including reads after an uncertain save.
 let snapshotRetryAt = 0
@@ -44,7 +44,7 @@ async function requestRoomData(
   path: string,
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   token: string | null,
-  body?: { nickname: string; joinCode?: string; knownRoomCodes?: string[] } | StartRoomRequest
+  body?: { nickname: string; joinCode?: string; knownRoomCodes?: string[]; lookupOnly?: boolean } | StartRoomRequest
     | { roundId: string } | (Preference & { roundId: string }) | { roundId: string; vote: Vote },
   signal?: AbortSignal,
   idempotency?: string,
@@ -145,16 +145,62 @@ export async function joinRoomByCode(value: string, nickname: string, signal?: A
   return restored ?? requestMembership({ joinCode }, nickname, signal)
 }
 
-async function requestMembership(invite: { code: string } | { joinCode: string }, nickname: string, signal?: AbortSignal) {
-  const code = 'code' in invite ? invite.code : undefined
-  const path = code !== undefined ? `${roomPath(code)}/join` : '/api/rooms/join-by-code'
-  const joinCode = 'joinCode' in invite ? invite.joinCode : undefined
-  const key = pendingJoinKey(code ?? `short:${joinCode}`)
-  const nonce = idempotencyKey('localStorage', key)
+type Invite = { code: string } | { joinCode: string }
+
+function clearPending(key: string, nonce: string) {
+  if (getToken('localStorage', key) === nonce) setToken('localStorage', key, null)
+}
+
+async function matchPendingJoin(invite: Invite, pending: Map<string, string>, nickname: string, signal?: AbortSignal) {
+  const byLink = 'code' in invite
+  const codes = byLink ? [invite.code] : [...pending.keys()]
+  const shortCodes = byLink ? [...pending.keys()] : [invite.joinCode]
+  for (const joinCode of shortCodes) {
+    for (let i = 0; i < codes.length; i += knownRoomCodeLimit) {
+      const knownRoomCodes = codes.slice(i, i + knownRoomCodeLimit)
+      const nonce = pending.get(byLink ? joinCode : knownRoomCodes[0])!
+      let data: unknown
+      try {
+        data = await requestRoomData(joinByCodePath, 'POST', null,
+          { nickname, joinCode, knownRoomCodes, lookupOnly: true }, signal, nonce)
+      } catch (error) {
+        if (!byLink || !(error instanceof RoomError) || error.code !== 'ROOM_NOT_FOUND') throw error
+        clearPending(pendingJoinKey({ joinCode }), nonce)
+        break
+      }
+      if (!isRecord(data) || Object.keys(data).length !== 1) throw new RoomError('SERVICE_UNAVAILABLE')
+      const code = data.resumeCode
+      if (code === null) continue
+      if (typeof code !== 'string' || !knownRoomCodes.includes(code)) throw new RoomError('SERVICE_UNAVAILABLE')
+      const key = pendingJoinKey(byLink ? { joinCode } : { code })
+      return { code, joinCode, key, nonce: pending.get(byLink ? joinCode : code)! }
+    }
+  }
+}
+
+async function requestMembership(invite: Invite, nickname: string, signal?: AbortSignal) {
+  const directKey = pendingJoinKey(invite)
+  const previous = getToken('localStorage', directKey)
+  const pending = previous ? null : pendingJoins('code' in invite ? 'short' : 'link')
+  const match = pending?.size ? await matchPendingJoin(invite, pending, nickname, signal) : undefined
+  const code = match?.code ?? ('code' in invite ? invite.code : undefined)
+  const joinCode = match?.joinCode ?? ('joinCode' in invite ? invite.joinCode : undefined)
+  if (match) {
+    // A concurrent retry may have finished while the lookup was in flight.
+    const restored = await restoreRoomSession(match.code, signal, match.joinCode)
+    if (restored) {
+      clearPending(match.key, match.nonce)
+      return restored
+    }
+    if (getToken('localStorage', match.key) !== match.nonce) throw new RoomError('SERVICE_UNAVAILABLE')
+  }
+  const path = code !== undefined ? `${roomPath(code)}/join` : joinByCodePath
+  const key = match?.key ?? directKey
+  const nonce = match?.nonce ?? idempotencyKey('localStorage', key)
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const known = joinCode ? knownRoomCodes() : []
-      const body = { nickname, joinCode, knownRoomCodes: known.length ? known : undefined }
+      const known = code ? [] : knownRoomCodes()
+      const body = code ? { nickname } : { nickname, joinCode, knownRoomCodes: known.length ? known : undefined }
       const data = await requestRoomData(path, 'POST', null, body, signal, nonce)
       if (!isRecord(data) || !('resumeCode' in data)) {
         return saveRoomSession(data, 'localStorage', key, code, joinCode)
@@ -165,15 +211,18 @@ async function requestMembership(invite: { code: string } | { joinCode: string }
       }
       const room = await restoreRoomSession(data.resumeCode, signal, joinCode)
       if (room) {
-        setToken('localStorage', key, null)
+        clearPending(key, nonce)
         return room
       }
       // A revoked membership was removed from storage. Retry once without that ID.
     }
     throw new RoomError('SERVICE_UNAVAILABLE')
   } catch (error) {
-    if (error instanceof RoomError && error.code === 'AUTH_REQUIRED' && getToken('localStorage', key) === nonce) {
-      setToken('localStorage', key, null)
+    if (error instanceof RoomError && (
+      ['AUTH_REQUIRED', 'ROOM_NOT_FOUND', 'ROOM_FULL', 'ROOM_STARTED'].includes(error.code) ||
+      (!previous && !match && ['RATE_LIMITED', 'INVALID_INPUT'].includes(error.code))
+    )) {
+      clearPending(key, nonce)
     }
     throw error
   }

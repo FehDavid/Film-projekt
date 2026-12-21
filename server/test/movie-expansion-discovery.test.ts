@@ -97,7 +97,7 @@ test('oversized detail requests split and independent successful batches are ret
     if (query.includes('SELECT DISTINCT ?film')) {
       return response(query.includes('1990-01-01') ? Array.from({ length: 30 }, (_, i) => candidate(i + 1)) : [])
     }
-    const ids = query.match(/tt\d+/g) ?? []
+    const ids: string[] = query.match(/tt\d+/g) ?? []
     if (ids.length > 15) return new Response(null, { status: 414 })
     if (ids.includes(imdb(1))) return new Response(null, { status: 403 })
     return response([detail(30)])

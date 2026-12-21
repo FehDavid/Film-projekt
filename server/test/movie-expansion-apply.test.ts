@@ -8,6 +8,8 @@ import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import EmbeddedPostgres from 'embedded-postgres'
 import { Pool } from 'pg'
+import sharp from 'sharp'
+import { checkPoster } from '../src/movie-expansion-files.js'
 import { genres, type Genre } from '../../src/movie-types.js'
 import omissions from '../scripts/expansion-omissions.json' with { type: 'json' }
 import { applyExpansion, previewExpansion, readExpansionCatalog, type ExpansionMovie } from '../src/movie-expansion-apply.js'
@@ -31,18 +33,40 @@ corrected.evidence = { genres: corrected.genres, duration: 85 }
 corrected.posterUrl = 'https://image.tmdb.org/t/p/w500/tt12133722.jpg'
 selection[5] = corrected
 
+const image = () => sharp({ create: { width: 16, height: 24, channels: 3, background: 'blue' } })
+
+test('poster verification decodes the whole image and rejects headers, truncated files and oversized downloads', async () => {
+  const { imdbId, posterUrl } = selection[0]
+  const check = (bytes: Buffer, type: string, length = bytes.length) => checkPoster(posterUrl!, imdbId, async (_, init) => {
+    assert.equal(new Headers(init?.headers).has('range'), false)
+    return new Response(new Uint8Array(bytes), { headers: {
+      'content-type': 'image/' + type, 'content-length': String(length),
+    } })
+  })
+  for (const format of ['jpeg', 'png', 'webp'] as const) {
+    const valid = await image().toFormat(format).toBuffer()
+    assert.equal(await check(valid, format), 'ok')
+    assert.equal(await check(valid.subarray(0, format === 'jpeg' ? 3 : format === 'png' ? 8 : 12), format), 'broken')
+    assert.equal(await check(valid.subarray(0, Math.floor(valid.length / 2)), format), 'broken')
+    assert.equal(await check(valid, format, 20 * 1024 * 1024), 'broken')
+  }
+})
+
 async function expansionCli(t: TestContext) {
   const cwd = await mkdtemp(join(tmpdir(), 'filmest-release-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))
   const dir = join(cwd, 'outputs', 'catalog-5000')
   await mkdir(dir, { recursive: true })
   const path = (name: string) => join(dir, name + '.json')
-  const run = (args: string[], statuses: number[] = []) => {
+  const jpeg = (await image().jpeg().toBuffer()).toString('base64')
+  const run = (args: string[], statuses: (number | 'truncated')[] = []) => {
     const mock = `const statuses = ${JSON.stringify(statuses)}
       globalThis.fetch = async url => {
         console.log('GET', url)
-        return new Response(new Uint8Array([255,216,255]), {
-          status: statuses.shift() ?? 503, headers: { 'content-type': 'image/jpeg' },
+        const status = statuses.shift() ?? 503
+        const jpeg = Buffer.from('${jpeg}', 'base64')
+        return new Response(status === 'truncated' ? jpeg.subarray(0, 3) : jpeg, {
+          status: status === 'truncated' ? 200 : status, headers: { 'content-type': 'image/jpeg' },
         })
       }`
     const result = spawnSync(process.execPath, [
@@ -70,12 +94,12 @@ test('release poster CLI resumes after network loss and retries broken images wi
   const stopped = run(audit, [200, 200, 200, 404])
   assert.equal(stopped.status, 1)
   assert.match(stopped.stderr, /network unavailable/)
-  const cache = await read('posters')
+  const cache = await read('posters-v2')
   assert.deepEqual(movies.map(m => cache[m.posterUrl!]), ['ok', 'ok', 'ok', 'broken', ...Array(8).fill('retry')])
   const resumed = run(audit, Array(9).fill(200))
   assert.equal(resumed.status, 0, resumed.stderr)
   assert.deepEqual(resumed.stdout.match(/GET https:\/\/\S+/g), movies.slice(3).map(m => 'GET ' + m.posterUrl))
-  assert.deepEqual(Object.values(await read('posters')), Array(12).fill('ok'))
+  assert.deepEqual(Object.values(await read('posters-v2')), Array(12).fill('ok'))
   const repeated = run(audit)
   assert.equal(repeated.status, 0, repeated.stderr)
   assert.doesNotMatch(repeated.stdout, /GET /)
@@ -105,14 +129,19 @@ test('release preview counts poster states and apply checks every poster, releas
   const review = await read('review')
   const apply = () => run(['apply', review.selection])
   assert.match(apply().stderr, /Check posters/)
-  await writeFile(path('posters'), '{')
-  assert.equal(run(['preview']).status, 1)
-  await write('posters', { [added[0].posterUrl!]: 'unknown' })
-  assert.match(run(['preview']).stderr, /Invalid posters.json/)
   const states = Object.fromEntries(movies.map(m => [m.posterUrl!, 'ok']))
-  states[added[0].posterUrl!] = 'broken'
-  states[added[1].posterUrl!] = 'retry'
   await write('posters', states)
+  assert.match(run(['preview']).stdout, /pending: 4991/)
+  assert.match(apply().stderr, /Check posters/)
+  await writeFile(path('posters-v2'), '{')
+  assert.equal(run(['preview']).status, 1)
+  await write('posters-v2', { [added[0].posterUrl!]: 'unknown' })
+  assert.match(run(['preview']).stderr, /Invalid posters-v2.json/)
+  delete states[added[0].posterUrl!]
+  delete states[added[1].posterUrl!]
+  await write('posters-v2', states)
+  run(['posters', '--release'], ['truncated', 503])
+  assert.equal((await read('posters-v2'))[added[0].posterUrl!], 'broken')
   const partial = run(['preview'])
   assert.equal(partial.status, 0, partial.stderr)
   for (const count of ['ok: 4989', 'broken: 1', 'retry: 1', 'pending: 0']) assert.ok(partial.stdout.includes(count))

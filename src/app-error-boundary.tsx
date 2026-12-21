@@ -9,8 +9,8 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, { faile
   }
 
   returnHome() {
-    saveSession(null)
     const url = new URL(location.href)
+    if (!url.searchParams.has('room')) saveSession(null)
     url.searchParams.delete('room')
     history.replaceState(history.state, '', url)
     this.setState({ failed: false })

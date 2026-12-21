@@ -461,9 +461,13 @@ A projekt gyökeréből a `node_modules\.bin\tsx.cmd --tsconfig server/tsconfig.
 
 ## 9. Szobakód
 
-**2026. december 18.** A társas mód kijelölésekor a **Szoba létrehozása** és a **Csatlakozás kóddal** gomb jelenik meg. A házigazda a várószobában a kódra koppintva vagy a **Kód másolása** gombbal oszthatja meg a négy betűt. A **Link másolása** a teljes meghívót másolja. Mindkét művelet külön visszajelzést kap.
+**2026. december 21.** A kezdőlapon a két játékmódkártya alatt mindig elérhető a **Csatlakozás kóddal** mező és mellette a **Tovább** gomb. Egyéni mód választásakor a **Kezdés**, társas módnál a **Szoba létrehozása** gomb jelenik meg a kártyák és a kódmező között.
 
-A vendég a négy mezőként megjelenő szobakódot egyben beillesztheti. A kisbetűk nagybetűkké alakulnak, a szóközök kimaradnak. A **Csatlakozás** négy betűvel és 1–24 karakteres becenévvel válik elérhetővé. Sikertelen belépés után mindkét érték megmarad. Visszalépéskor a társas mód marad kijelölve.
+A négy betűhely egyetlen beviteli mező. A vendég a teljes kódot beillesztheti, a kisbetűk nagybetűkké alakulnak, a szóközök kimaradnak. Négy érvényes betű után a **Tovább** gomb vagy az Enter megnyitja a becenév megadását. Itt látható a kód, a kurzor pedig a becenévmezőbe kerül. A **Vissza** gomb visszavisz a kódmezőhöz. A kód, a becenév és az esetleg kiválasztott játékmód megmarad.
+
+A szerver csak a **Csatlakozás** gombbal vagy a becenévmezőben nyomott Enterrel kap belépési kérést. Ehhez 1–24 karakteres becenév szükséges. Sikertelen belépés után mindkét érték megmarad.
+
+A házigazda a várószobában a kódra koppintva vagy a **Kód másolása** gombbal oszthatja meg a négy betűt. A **Link másolása** a teljes meghívót másolja. Mindkét művelet külön visszajelzést kap.
 
 ### Működés
 
@@ -471,7 +475,15 @@ Az új szobákhoz a szerver négy véletlen A–Z betűt rendel. A `016_room_joi
 
 A `POST /api/rooms/join-by-code` kérés a `joinCode` és a `nickname` mezőt, valamint a meglévő `Idempotency-Key` fejlécet használja. A rövid kód csak a házigazda szobaadataiban jelenik meg. A sikeres csatlakozás után az eredeti szobaazonosítóval működik a frissítés, az élő kapcsolat és a mentés. A kód új körben megmarad, törléskor vagy lejáratkor érvénytelenné válik. Új vendég csak a várószobába léphet be. Egy forráscímről percenként legfeljebb 20 kódos belépési kérés érkezhet.
 
-### Ellenőrzés
+### A kezdőlapi belépés ellenőrzése, 2026. december 21.
+
+- [x] Chrome 159 és Edge 159 alatt nyolc képernyőméreten ellenőriztük az alapállapotot, a társas módot és a becenév megadását. Mind a 48 elrendezésben legalább 48 px magasak a vezérlők. A kódmező és a **Tovább** gomb már 320 × 568 és 844 × 390 px-en is görgetés nélkül látható.
+- [x] A helyi PostgreSQL-próbában a **Tovább** után még nem indult belépési kérés. A beillesztés, az Enter, a fókuszváltás, a kód javítása, a becenév megőrzése, a dupla beküldés, a frissítés és a visszatérés is sikerült. A két böngészőben az egyéni játék és a szobalétrehozás is elindult.
+- [x] Hibás kóddal a helyi szerver válaszát ellenőriztük. A lejárt, megtelt és elindult szoba, a kéréskorlát és a hálózati hiba megjelenítését szimulált válaszokkal próbáltuk ki.
+
+A helyi próba a build után a `node_modules/.bin/tsx.cmd --tsconfig server/tsconfig.json outputs/catalog-5000/browser/home-code.mjs` paranccsal ismételhető meg. A mérőprogram, a Playwright és a mentett katalógusok a Gitből kizárt helyi fájlok között vannak.
+
+### Az eredeti szobakódos belépés ellenőrzése, 2026. december 18.
 
 - [x] Az elkülönített PostgreSQL-adatbázisban a kódütközés, az egyidejű belépés, a megtelt szoba, az elindult játék, a törlés, a lejárat és az új kör próbái sikerültek. A 21. kérés korlátozást kapott, a következő percben ismét engedélyezett volt a belépés.
 - [x] A két-, öt- és tízfős játék végigment Chrome 159.0.8154.59 és Edge 159.0.4402.55 böngészőkben. Az öt- és tízfős szobákban a linkkel és a kóddal érkező résztvevők ugyanazt a névsort és végeredményt látták.
@@ -496,3 +508,4 @@ Minden feladat lezárásakor adj hozzá egy sort. A mérési eredményt vagy a r
 | 2026. december 18. | 7. A nyertes film mozis bemutatása | Eredményfüggő főcím, egyszeri felfedés, holtverseny, poszterek | Chrome és Edge, nyolc nézet, egyéni, két-, öt- és tízfős körök | 78/78 teszt, sikeres build, öt eredményállapot. [Teljes bemutató p95 értéke 771,7 ms](#a-7-feladat-visszamérése) | A HTTP 429 után a külön futtatott társas próbák sikerültek. |
 | 2026. december 18. | 8. Doherty Threshold, folyamatban | Összehasonlító mérés és az 1–7. feladat ismételt próbái | Helyi Chrome és Edge, emulált mobil és lassú hálózat, 4991 film | 211/211 alkalmazásteszt, 6/6 Excel-teszt, sikeres build. [Mind a tíz helyi p95 cél teljesült](#a-8-feladat-helyi-visszamérése) | Az első hideg pulzus 217,7 ms volt. A fizikai mobilpróbák, a többeszközös kör és a külön engedélyhez kötött éles mérés hátravan. |
 | 2026. december 18. | 9. Szobakód | Négybetűs kód, kétféle meghívás és közös várószoba | Chrome és Edge, nyolc nézet, két-, öt- és tízfős körök | [217/217 alkalmazásteszt, 6/6 Excel-teszt és sikeres build](#9-szobakód) | Élesítés előtt a 016-os migráció szükséges. |
+| 2026. december 21. | 9. Szobakód a kezdőlapon | Közvetlen kódbevitel és külön becenévképernyő | Chrome és Edge, emulált érintés, helyi PostgreSQL | [48/48 elrendezés](#9-szobakód), 304/304 TypeScript-teszt, 6/6 Python-teszt és sikeres build. | Fizikai telefonon és éles környezetben külön ellenőrizendő. |

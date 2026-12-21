@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, ArrowRight } from 'lucide-react'
 import type { RoomErrorCode, RoomSnapshot } from '../../shared/rooms'
 import { joinRoomByCode, RoomError } from '../room-api'
 import { PressButton, NicknameField, FlowHeader } from './Controls'
@@ -13,10 +13,58 @@ const joinErrors: Partial<Record<RoomErrorCode, string>> = {
   INVALID_INPUT: roomErrors.INVALID_INPUT,
 }
 
-export function CodeJoin({ back, enterRoom }: { back: () => void; enterRoom: (room: RoomSnapshot) => void }) {
-  const [code, setCode] = useState('')
-  const [active, setActive] = useState(0)
-  const [nickname, setNickname] = useState('')
+export function CodeEntry({ initialCode, disabled, onNext }: {
+  initialCode: string
+  disabled: boolean
+  onNext: (code: string) => void
+}) {
+  const [code, setCode] = useState(initialCode)
+  const [active, setActive] = useState(Math.min(3, initialCode.length))
+  const [invalid, setInvalid] = useState(false)
+  const ready = !disabled && !invalid && code.length === 4
+
+  return <form className="home-join" onSubmit={event => {
+    event.preventDefault()
+    if (ready) onNext(code)
+  }}>
+    <span className="invite-divider" aria-hidden="true">vagy</span>
+    <label htmlFor="join-code">Csatlakozás kóddal</label>
+    <div className="code-entry">
+      <div className="code-boxes">
+        {[0, 1, 2, 3].map(index => <span key={index} aria-hidden data-active={active === index || undefined} />)}
+        <input id="join-code" required autoComplete="off" autoCapitalize="characters" spellCheck={false}
+          autoCorrect="off" value={code} disabled={disabled} pattern="[A-Z]{4}" enterKeyHint="next"
+          aria-description="A házigazdától kapott négybetűs szobakód."
+          aria-invalid={invalid} aria-describedby={invalid ? 'code-error' : undefined}
+          onSelect={event => setActive(Math.min(3, event.currentTarget.selectionStart ?? 0))}
+          onChange={event => {
+            const value = event.target.value.replace(/\s/g, '')
+            // Ignore an extra keystroke without disabling a complete, unchanged code.
+            if (code.length === 4 && value.startsWith(code)) return
+            if (!/^[a-zA-Z]{0,4}$/.test(value)) {
+              setInvalid(true)
+              return
+            }
+            setCode(value.toUpperCase())
+            setActive(Math.min(3, value.length))
+            setInvalid(false)
+          }} />
+      </div>
+      <PressButton type="submit" className="next-action" disabled={!ready}>
+        Tovább <ArrowRight size={18} aria-hidden />
+      </PressButton>
+    </div>
+    {invalid && <p className="flow-alert" id="code-error" role="alert">A szobakód négy betűből állhat (A–Z).</p>}
+  </form>
+}
+
+export function CodeJoin({ code, initialNickname, back, enterRoom }: {
+  code: string
+  initialNickname: string
+  back: (nickname: string) => void
+  enterRoom: (room: RoomSnapshot) => void
+}) {
+  const [nickname, setNickname] = useState(initialNickname)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const pending = useRef<AbortController | null>(null)
@@ -46,28 +94,9 @@ export function CodeJoin({ back, enterRoom }: { back: () => void; enterRoom: (ro
   }
 
   return <main className="site-width flow code-join">
-    <button className="flow-back" disabled={busy} onClick={back}><ArrowLeft size={17} aria-hidden /> Vissza</button>
-    <FlowHeader kicker="Társas mód" title="Csatlakozás">Add meg a házigazdától kapott négybetűs szobakódot.</FlowHeader>
+    <button className="flow-back" disabled={busy} onClick={() => back(nickname)}><ArrowLeft size={17} aria-hidden /> Vissza</button>
+    <FlowHeader kicker="Társas mód" title="Csatlakozás">Szobakód <strong>{code}</strong></FlowHeader>
     <form className="flow-panel" onSubmit={submit}>
-      <div className="field">
-        <label htmlFor="join-code">Szobakód</label>
-        <div className="code-boxes">
-          {[0, 1, 2, 3].map(index => <span key={index} aria-hidden data-active={active === index || undefined} />)}
-          <input id="join-code" required autoComplete="off" autoCapitalize="characters" spellCheck={false}
-            autoCorrect="off" value={code} disabled={busy} pattern="[A-Z]{4}"
-            onSelect={event => setActive(Math.min(3, event.currentTarget.selectionStart ?? 0))}
-            onChange={event => {
-              const value = event.target.value.replace(/\s/g, '')
-              if (!/^[a-zA-Z]{0,4}$/.test(value)) {
-                setError('A szobakód négy betűből állhat (A–Z).')
-                return
-              }
-              setCode(value.toUpperCase())
-              setActive(Math.min(3, value.length))
-              setError('')
-            }} />
-        </div>
-      </div>
       <NicknameField value={nickname} update={value => { setNickname(value); setError('') }} busy={busy} tooLong={tooLong} />
       <PressButton type="submit" className="next-action" disabled={!valid || busy}>
         {busy ? 'Csatlakozás…' : 'Csatlakozás'}
